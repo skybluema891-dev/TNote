@@ -161,7 +161,7 @@ class NoteEditorState extends State<NoteEditor>
     final before = q.Delta.fromJson(_boundDelta);
     final after = _controller.document.toDelta();
     if (before == after) return;
-    final operations = before.diff(after, cleanupSemantic: false);
+    final operations = _editorDiff(before, after);
     if (operations.isEmpty) return;
     widget.onOperation?.call(operations.toJson());
     _boundDelta = after.toJson();
@@ -170,7 +170,22 @@ class NoteEditorState extends State<NoteEditor>
 
   /// The caller delays delivery while the IME or a selection drag is active.
   void receiveOperations(List<dynamic> operations) {
-    final change = q.Delta.fromJson(operations);
+    var change = q.Delta.fromJson(operations);
+    if (change.isEmpty) return;
+    // Earlier clients could encode a final Enter as an insertion *after*
+    // Quill's mandatory terminator. Loro legitimately delivers that delta,
+    // but Quill's render tree only accepts insertion before the terminator.
+    final limit = _controller.document.length - 1;
+    var consumed = 0;
+    for (final op in change.toList()) {
+      if (op.isInsert && consumed > limit ||
+          op.isDelete && consumed + op.length! > limit) {
+        final before = _controller.document.toDelta();
+        change = _editorDiff(before, before.compose(change));
+        break;
+      }
+      if (!op.isInsert) consumed += op.length!;
+    }
     if (change.isEmpty) return;
     final preserveSelection = _passiveSelection == _controller.selection;
     _trackReadingPosition(change);
@@ -206,6 +221,30 @@ class NoteEditorState extends State<NoteEditor>
       _receiving = false;
     }
     setState(() {});
+  }
+
+  // Diff the editable characters independently of the final paragraph marker.
+  // Two adjacent newlines have the same value, but the final one cannot move.
+  q.Delta _editorDiff(q.Delta before, q.Delta after) {
+    int end(q.Delta d) => d.toList().fold<int>(-1, (n, op) => n + op.length!);
+    final oldEnd = end(before);
+    final diff = before
+        .slice(0, oldEnd)
+        .diff(after.slice(0, end(after)), cleanupSemantic: false);
+    final style = q.Delta.diffAttributes(
+      before.last.attributes,
+      after.last.attributes,
+    );
+    if (style != null && style.isNotEmpty) {
+      final consumed = diff.toList().fold<int>(
+        0,
+        (n, op) => n + (op.isInsert ? 0 : op.length!),
+      );
+      diff
+        ..retain(oldEnd - consumed)
+        ..retain(1, style);
+    }
+    return diff;
   }
 
   // Remember text at the viewport edge. A pixel offset alone would show a

@@ -12,8 +12,8 @@ class TNoteApp extends StatelessWidget {
     super.key,
     required this.controller,
     this.desktop = false,
-    this.version = '1.5.3',
-    this.buildNumber = '24',
+    this.version = '1.5.4',
+    this.buildNumber = '25',
     this.windowsUpdates,
   });
   final DocumentController controller;

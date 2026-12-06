@@ -41,7 +41,7 @@ class CollaborationSession {
   bool paused = false;
 
   static Future<void> _publish(String staged, String finalPath) =>
-      Isolate.run(() => publishFile(staged, finalPath));
+      Isolate.run(() => publishOperationBlock(staged, finalPath));
 
   static String newKey() {
     final rng = Random.secure();
