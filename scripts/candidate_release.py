@@ -431,6 +431,12 @@ def main():
     prove.add_argument("--plist", type=Path, required=True)
     prove.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    gate = [sys.executable, "-I", "-B", Path(__file__).with_name("native_pre.py")]
+    if args.cmd == "prepare" and args.create_tag:
+        require(args.archive, "Supply the verified Actions ZIP for release")
+        subprocess.run([*gate, "prepare", args.archive.resolve()], check=True)
+    if args.cmd == "promote":
+        subprocess.run([*gate, "promote", args.tag], check=True)
     if args.cmd == "mode":
         print("candidate" if tag_payload(args.tag, from_origin=args.from_origin) is not None else "secret")
     elif args.cmd == "provenance":
@@ -447,6 +453,7 @@ def main():
                     tag = f"v{version_info()[0]}"
                     answer = input(f"{tag} を {REPO} に送信して正式公開を開始しますか？（はい／いいえ） ")
                     if answer.strip() == "はい":
+                        subprocess.run([*gate, "prepare", args.archive.resolve()], check=True)
                         git("push", "origin", f"refs/tags/{tag}")
                     else:
                         print(f"タグ {tag} を端末に保存しました。")

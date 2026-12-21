@@ -7,6 +7,7 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 cd "$(dirname "$0")/.."
+python3 -I -B scripts/native_pre.py legacy
 [[ -d .git ]] || { echo '先にGitリポジトリを初期化してください。' >&2; exit 1; }
 [[ -z "$(git status --porcelain)" ]] || { echo '未コミットの変更があります。' >&2; exit 1; }
 grep -q "^## $VERSION" CHANGELOG.md || { echo "CHANGELOG.mdに ## $VERSION を追加してください。" >&2; exit 1; }

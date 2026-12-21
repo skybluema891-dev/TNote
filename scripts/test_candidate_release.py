@@ -46,8 +46,15 @@ class CandidateReleaseTests(unittest.TestCase):
         release.git("config", "user.name", "TNote Test")
         release.git("config", "user.email", "test@example.invalid")
         self.commit = release.git("rev-parse", "HEAD").decode().strip()
-        self.stack.enter_context(patch.dict(os.environ, GITHUB_REPOSITORY=release.REPO, GITHUB_SHA=self.commit,
-                                            GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1", GITHUB_TOKEN="fixture"))
+        # Clearing and rebuilding the entire Windows environment drops unrelated
+        # empty values (including Git configuration entries) between tests.
+        for key, value in {"GITHUB_REPOSITORY":release.REPO, "GITHUB_SHA":self.commit,
+                           "GITHUB_RUN_ID":"123", "GITHUB_RUN_ATTEMPT":"1", "GITHUB_TOKEN":"fixture"}.items():
+            if key in os.environ:
+                self.stack.callback(os.environ.__setitem__, key, os.environ[key])
+            else:
+                self.stack.callback(os.environ.pop, key, None)
+            os.environ[key] = value
         self.zip = self.temp / "candidate.zip"
         self.dmg = b"synthetic release artifact\n"
         with ZipFile(self.zip, "w") as z:

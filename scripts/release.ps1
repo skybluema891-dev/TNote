@@ -7,6 +7,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $project
+& python -I -B (Join-Path $PSScriptRoot 'native_pre.py') legacy
+if ($LASTEXITCODE -ne 0) { throw 'Use candidate_release.py with a verified candidate.' }
 
 if (-not (Test-Path -LiteralPath '.git')) { throw '先にGitリポジトリを初期化してください。' }
 if (git status --porcelain) { throw '未コミットの変更があります。先に内容を確認してコミットしてください。' }
