@@ -30,6 +30,50 @@ class CollaborationSession {
   static const _noticeLimit = 96;
   File get _notice => File(p.join(directory.path, 'recent-v1.idx'));
   Timer? _timer;
+  Timer? _hint;
+  StreamSubscription<FileSystemEvent>? _watch;
+  bool _again = false;
+
+  void _requestSoon() {
+    if (_closed || paused || _timer == null) return;
+    _hint ??= Timer(const Duration(milliseconds: 22), () {
+      _hint = null;
+      if (_closed || paused) return;
+      if (_sync != null) {
+        _again = true;
+      } else {
+        unawaited(sync());
+      }
+    });
+  }
+
+  void _watchExchange() {
+    // A hint only. Unsupported paths, unavailable shares and missed events
+    // all continue to use the periodic reconciliation below.
+    if (_watch != null || _closed || _timer == null) return;
+    try {
+      _watch = directory.watch().listen(
+        (event) {
+          final target = event is FileSystemMoveEvent
+              ? event.destination
+              : null;
+          if (event.path.endsWith('.op') ||
+              (target?.endsWith('.op') ?? false)) {
+            _requestSoon();
+          }
+        },
+        onError: (Object _) {},
+        onDone: () {
+          _watch = null;
+        },
+      );
+    } on FileSystemException {
+      // The periodic read reports actual access errors.
+    } on UnsupportedError {
+      // Watching is optional.
+    }
+  }
+
   Future<void>? _sync;
   bool _closed = false;
   bool Function()? deferReceive;
@@ -145,6 +189,7 @@ class CollaborationSession {
       _setStatus('端末内に保存できません。画面を開いたまま空き容量を確認してください。');
       return false;
     }
+    _requestSoon();
     _setStatus(paused ? '通信を一時停止中・端末内に保存済み' : '端末内に保存済み・同期待ち');
     return true;
   }
@@ -162,6 +207,7 @@ class CollaborationSession {
       const Duration(milliseconds: 350),
       (_) => unawaited(sync()),
     );
+    _watchExchange();
     unawaited(sync());
   }
 
@@ -176,7 +222,81 @@ class CollaborationSession {
     if (_closed || paused || !_persistPending()) return Future.value();
     return _sync ??= _exchange().whenComplete(() {
       _sync = null;
+      if (_again) {
+        _again = false;
+        _requestSoon();
+      }
     });
+  }
+
+  // A scoped, automatic room can be re-imported with a subset of the
+  // operations from its previous incarnation. A durable published bit alone
+  // does not mean a new peer has the causal parents of our next keystroke.
+  // Never fill a removed/empty room or send cached history just by opening it.
+  bool repairOnWrite = false;
+  Set<String>? _lastMissing;
+  Future<void> _repairCausalGap(Set<String> visible, List<int> aad) async {
+    if (!repairOnWrite || visible.isEmpty || _closed || paused) return;
+    final missing = _known.difference(visible);
+    if (missing.isEmpty) {
+      _lastMissing = null;
+      return;
+    }
+    final rows = _db.select('SELECT id,published FROM blocks ORDER BY rowid');
+    final publishedGap = <String>{
+      for (final row in rows)
+        if (row['published'] == 1 && missing.contains(row['id']))
+          row['id'] as String,
+    };
+    if (publishedGap.isEmpty) {
+      _lastMissing = null;
+      return;
+    }
+    if (_lastMissing?.length == publishedGap.length &&
+        _lastMissing!.containsAll(publishedGap)) {
+      return;
+    }
+    // Require an authenticated common block in this exact, existing room.
+    // A stale listing, a new export or an unrelated directory is not enough.
+    final common = visible.where(_known.contains);
+    if (common.isEmpty) return;
+    final id = common.first;
+    final file = File(p.join(directory.path, '$id.op'));
+    if (!await _regularFile(file) ||
+        await _verified(file, id, aad) == null ||
+        _closed ||
+        paused) {
+      return;
+    }
+    final shared = CollaborationReplica();
+    try {
+      for (final row in _db.select(
+        'SELECT id,data FROM blocks ORDER BY rowid',
+      )) {
+        if (visible.contains(row['id'])) {
+          shared.receive(row['data'] as Uint8List);
+        }
+      }
+      final from = shared.document.oplogVersion;
+      if (!from.includes(replica.document.oplogVersion)) {
+        // Export operations, not the SQLite snapshot or the editor's text.
+        // Keep every previous packet, including offline work, intact. A single
+        // content-addressed supplement can unblock already received deltas.
+        final bytes = replica.document.exportUpdates(from: from);
+        if (bytes.length > 128 * 1024 * 1024 - 28) {
+          throw const FormatException('共同編集の不足分を一度に送信できません。');
+        }
+        final key = hashes.sha256.convert(bytes).toString();
+        _db.execute('INSERT OR IGNORE INTO blocks VALUES (?,?,0)', [
+          key,
+          bytes,
+        ]);
+        _known.add(key);
+      }
+      _lastMissing = publishedGap;
+    } finally {
+      shared.close();
+    }
   }
 
   Future<void> _exchange() async {
@@ -247,6 +367,13 @@ class CollaborationSession {
         _db.execute('INSERT OR IGNORE INTO blocks VALUES (?,?,1)', [id, plain]);
         _known.add(id);
         onReceive?.call();
+      }
+      if (!damaged &&
+          repairOnWrite &&
+          _db
+              .select('SELECT 1 FROM blocks WHERE published=0 LIMIT 1')
+              .isNotEmpty) {
+        await _repairCausalGap(visible, aad);
       }
       for (final row in _db.select(
         'SELECT id,data FROM blocks WHERE published=0',
@@ -444,6 +571,8 @@ class CollaborationSession {
     if (_closed) return;
     _closed = true;
     _timer?.cancel();
+    _hint?.cancel();
+    await _watch?.cancel();
     await _sync;
     replica.close();
     _db.close();

@@ -319,6 +319,7 @@ class CollaborationScreenState extends State<CollaborationScreen> {
       exchange: Directory(path),
       code: code,
     );
+    session.repairOnWrite = scope != null;
     try {
       final pausePreference = [
         'collaboration.paused',
