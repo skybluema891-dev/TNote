@@ -91,7 +91,7 @@ def main():
         archive = work / "Runner.xcarchive"
         run("xcodebuild", "-workspace", "ios/Runner.xcworkspace", "-scheme", "Runner",
             "-configuration", "Release", "-destination", "generic/platform=iOS",
-            "-archivePath", archive, "-derivedDataPath", build / "DerivedData",
+            "-archivePath", archive, "-derivedDataPath", build.parent / "ios-derived",
             "-allowProvisioningUpdates", "DEVELOPMENT_TEAM=" + team, "archive")
         export = work / "export"
         run("xcodebuild", "-exportArchive", "-archivePath", archive,

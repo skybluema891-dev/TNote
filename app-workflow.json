@@ -1,15 +1,12 @@
 {
   "schema": 1,
   "test": {
-    "command": ["{python}", "-B", "scripts/ios_workflow.py", "test"],
-    "owned_tree": true
+    "command": ["{python}", "-B", "scripts/ios_workflow.py", "test"]
   },
   "candidate": {
-    "command": ["{python}", "-B", "scripts/ios_workflow.py", "build", "{version}"],
-    "owned_tree": true
+    "command": ["{python}", "-B", "scripts/ios_workflow.py", "build", "{version}"]
   },
   "build": {
-    "command": ["{python}", "-B", "scripts/ios_workflow.py", "build", "{version}"],
-    "owned_tree": true
+    "command": ["{python}", "-B", "scripts/ios_workflow.py", "build", "{version}"]
   }
 }
