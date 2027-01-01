@@ -16,6 +16,8 @@
 	<string>6.0</string>
 	<key>CFBundleName</key>
 	<string>TNote</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>MA Driveで選んだ文書の変更を登録済みの管理PCと同期します。</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -45,7 +47,8 @@
 			</array>
 		</dict>
 	</array>
-	<key>CFBundleURLTypes</key>
+	<key>FlutterDeepLinkingEnabled</key><false/>
+    <key>CFBundleURLTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleURLName</key><string>com.tnote.app.share</string>

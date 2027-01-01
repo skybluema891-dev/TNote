@@ -26,6 +26,7 @@ class AutomaticCollaboration {
   static Future<AutomaticRoom> prepare({
     required File source,
     required Directory support,
+    String? stableScope,
   }) async {
     final canonical = File(await source.resolveSymbolicLinks());
     final sidecar = association(canonical);
@@ -37,7 +38,7 @@ class AutomaticCollaboration {
         : null;
     final displayName = p.basenameWithoutExtension(canonical.path);
     final cache = Directory(p.join(support.path, 'collaboration-v1'));
-    final directoryId = _pathId(canonical.parent.path);
+    final directoryId = stableScope ?? _pathId(canonical.parent.path);
     final binding = File(
       p.join(
         cache.path,

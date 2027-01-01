@@ -14,6 +14,7 @@ import '../services/automatic_collaboration.dart';
 import '../services/collaboration_keys.dart';
 import '../services/collaboration_link.dart';
 import '../services/collaboration_session.dart';
+import '../services/drive_document.dart';
 import '../services/directory_access_service.dart';
 import '../services/document_store.dart';
 import '../services/file_service.dart';
@@ -48,6 +49,7 @@ class CollaborationScreenState extends State<CollaborationScreen> {
   var _editor = GlobalKey<NoteEditorState>();
   final _vault = const CollaborationKeys();
   CollaborationSession? _session;
+  DriveSync? _drive;
   String? _activeCode;
   String _displayName = '共同編集';
   final _titleScroll = ScrollController();
@@ -444,6 +446,11 @@ class CollaborationScreenState extends State<CollaborationScreen> {
       widget.onOpened?.call(name);
       _refresh();
       session.start();
+      final document = saved?['driveDocument'];
+      if (document is DriveDocument) {
+        _drive = DriveSync(session, document)..start();
+        setState(() {});
+      }
     } finally {
       if (!identical(_session, session)) await session.shutdown();
     }
@@ -502,6 +509,9 @@ class CollaborationScreenState extends State<CollaborationScreen> {
   void _storageStatus() {
     if (!mounted) return;
     _status.value = _session!.status;
+    if (_drive != null && _session!.publicationPending) {
+      _drive!.markPending();
+    }
     final failed = _session?.localFailure == true;
     if (mounted && failed != _storageBlocked) {
       setState(() => _storageBlocked = failed);
@@ -798,6 +808,7 @@ class CollaborationScreenState extends State<CollaborationScreen> {
 
   @override
   void dispose() {
+    _drive?.dispose();
     _titleScroll.dispose();
     _tabScroll.dispose();
     _textEvents?.unsubscribe();
@@ -810,6 +821,9 @@ class CollaborationScreenState extends State<CollaborationScreen> {
     _status.dispose();
     super.dispose();
   }
+
+  bool _smallKeyboard(BuildContext context) => Platform.isIOS &&
+      MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom < 350;
 
   @override
   Widget build(BuildContext context) {
@@ -893,7 +907,7 @@ class CollaborationScreenState extends State<CollaborationScreen> {
                       value: 'pause',
                       child: Text(s.paused ? '同期を再開' : '同期を一時停止'),
                     ),
-                    if (_activeCode != null)
+                    if (_activeCode != null && _drive == null)
                       const PopupMenuItem(value: 'key', child: Text('参加キー')),
                   ],
                   if (widget.onGuide != null)
@@ -911,6 +925,7 @@ class CollaborationScreenState extends State<CollaborationScreen> {
                   padding: const EdgeInsets.all(8),
                   child: SelectableText(_error!),
                 ),
+              if (_busy) const LinearProgressIndicator(),
               if (s == null)
                 Expanded(
                   child: ListView(
@@ -947,7 +962,7 @@ class CollaborationScreenState extends State<CollaborationScreen> {
                   ),
                 ),
               if (s != null) ...[
-                _strip(true),
+                if (!_smallKeyboard(context)) _strip(true),
                 Expanded(
                   child: _model == null
                       ? const Center(child: Text('タイトルまたはタブを追加してください。'))
@@ -967,7 +982,20 @@ class CollaborationScreenState extends State<CollaborationScreen> {
                           onChanged: (_, _) {},
                         ),
                 ),
-                if (_title != null) _strip(false),
+                if (_title != null && !_smallKeyboard(context)) _strip(false),
+                if (_drive != null && !s.localFailure && !s.paused)
+                  ValueListenableBuilder<String>(
+                    valueListenable: _drive!.status,
+                    builder: (_, text, _) => SafeArea(top: false,
+                      child: Row(children: [
+                        const SizedBox(width: 6), const Icon(Icons.cloud_sync_outlined, size: 18),
+                        const SizedBox(width: 6),
+                        Expanded(child: Text(text,maxLines: 2,style: const TextStyle(fontSize:12))),
+                        IconButton(tooltip:'MA Driveを開く',visualDensity:VisualDensity.compact,
+                          onPressed:()=>_run(DriveDocument.choose),icon:const Icon(Icons.open_in_new,size:18)),
+                      ])),
+                  )
+                else
                 ValueListenableBuilder<String>(
                   valueListenable: _status,
                   builder: (_, status, _) => ListTile(

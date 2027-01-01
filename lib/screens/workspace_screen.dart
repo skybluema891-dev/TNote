@@ -12,6 +12,8 @@ import 'package:path_provider/path_provider.dart';
 import '../models/document.dart';
 import '../models/editor_position.dart';
 import '../services/document_controller.dart';
+import '../services/drive_document.dart';
+import '../services/app_storage.dart';
 import '../services/file_service.dart';
 import '../services/export_service.dart';
 import '../services/file_lock_service.dart';
@@ -203,6 +205,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       if (!mounted) return;
       if (path != null) {
         await _openPath(path);
+      } else if (Platform.isIOS) {
+        final last = await appPreferences().getString('drive.current');
+        if (last != null &&
+            await DriveDocument.channel.invokeMethod<bool>('hasPendingDocuments') == false &&
+            mounted && _controller.workspaceDocuments.isEmpty) {
+          await _openPath(last);
+        }
       } else if (resume != null) {
         await _restoreAfterUpdate(resume);
       }
@@ -357,14 +366,39 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           if (widget.desktop) unawaited(windowManager.setTitle('$name — TNote ${widget.version}'));
         },
       )))).whenComplete(() {
+      if (openedPath?.startsWith(DriveDocument.prefix) == true) {
+        unawaited(appPreferences().remove('drive.current'));
+      }
       _openedCollaborationPath = null;
       if(mounted && widget.desktop){_title=null;_updateTitle();}
     }));
   }
 
   Future<void> _openPath(String path) async {
+    final drive = Platform.isIOS && path.startsWith(DriveDocument.prefix);
+    if (drive && path == _openedCollaborationPath) return;
     if (_collaboration.currentState != null || _openedCollaborationPath != null) {
       await _message('現在の共同メモを閉じてから開いてください。');
+      return;
+    }
+    if (drive) {
+      try {
+        final doc = await DriveDocument.resolve(path);
+        if (!mounted) return;
+        if (_controller.workspaceDocuments.isNotEmpty && !await _closeWorkspace()) return;
+        final room = await AutomaticCollaboration.prepare(
+          source: doc.source, support: _controller.recovery.directory.parent,
+          stableScope: doc.id,
+        );
+        if (room.room != doc.room) throw const FormatException('共同編集の情報が一致しません。');
+        if (!mounted || _openedCollaborationPath != null) return;
+        _showCollaboration(openedPath: path, link: {
+          ...room.link, 'autoSourcePath': doc.source.path, 'driveDocument': doc,
+        });
+        await appPreferences().setString('drive.current', path);
+      } catch (error) {
+        if (mounted) await _message('MA Driveで文書を確認してください。端末内の編集は保持しています。\n${userError(error)}');
+      }
       return;
     }
     AutomaticRoom? offline;
@@ -1232,7 +1266,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   Widget build(BuildContext context) {
     final state = context.watch<DocumentController>();
     final doc = state.current;
-    final mac = Platform.isMacOS;
+    final tight = Platform.isIOS &&
+        MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom < 350;
+    final mac = Platform.isMacOS || Platform.isIOS;
     return CallbackShortcuts(
       bindings: {
         SingleActivator(LogicalKeyboardKey.keyN, control: !mac, meta: mac): () {
@@ -1271,6 +1307,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         autofocus: true,
         child: Scaffold(
           appBar: AppBar(
+            titleSpacing: Platform.isIOS ? 6 : null,
+            actionsIconTheme: Platform.isIOS ? const IconThemeData(size: 21) : null,
             title: Text(
               doc == null
                   ? 'TNote'
@@ -1299,6 +1337,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     : () => _run(() => _search(doc)),
                 icon: const Icon(Icons.search),
               ),
+              if (!Platform.isIOS)
               IconButton(
                 tooltip: '取扱説明',
                 onPressed: _busy ? null : () => _run(_showGuide),
@@ -1317,6 +1356,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 enabled: !_busy,
                 tooltip: 'ファイル',
                 onSelected: (value) => _run(() async {
+                  if (value == 'helpIOS') await _showGuide();
+                  if (value == 'drive') await DriveDocument.choose();
                   if (value == 'collaborate') {
                     final path = state.workspacePath;
                     if (doc != null && !doc.isPlainText) {
@@ -1380,6 +1421,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 itemBuilder: (_) => [
                   if (widget.desktop)
                     PopupMenuItem(value:'collaborate',enabled:!state.workspaceReadOnly,child:const Text('共同編集')),
+                  if (Platform.isIOS)
+                    const PopupMenuItem(value: 'drive', child: Text('MA Driveで文書を選ぶ')),
+                  if (Platform.isIOS)
+                    const PopupMenuItem(value: 'helpIOS', child: Text('取扱説明')),
                   const PopupMenuItem(value: 'open', child: Text('ファイルを開く')),
                   if (widget.desktop)
                     const PopupMenuItem(
@@ -1475,7 +1520,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             absorbing: _busy,
             child: Column(
               children: [
-                if (state.documents.isNotEmpty)
+                if (state.documents.isNotEmpty && !tight)
                   SizedBox(
                     height: 56,
                     child: Row(
@@ -1589,7 +1634,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 if (doc == null)
                   Expanded(
                     child: Center(
-                      child: Column(
+                      child: SingleChildScrollView(child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           const Icon(Icons.description_outlined, size: 60),
@@ -1610,6 +1655,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                             onPressed: () => _run(_open),
                             child: const Text('ファイルを開く'),
                           ),
+                          if (Platform.isIOS)
+                            OutlinedButton.icon(
+                              onPressed: () => _run(DriveDocument.choose),
+                              icon: const Icon(Icons.cloud_outlined),
+                              label: const Text('MA Driveで文書を選ぶ'),
+                            ),
                           if (state.recents?.items.isNotEmpty == true) ...[
                             const SizedBox(height: 20),
                             const Text('最近使ったファイル'),
@@ -1640,7 +1691,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                             ),
                           ],
                         ],
-                      ),
+                      )),
                     ),
                   )
                 else ...[
@@ -1706,7 +1757,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     ),
                   ),
                   const Divider(height: 1),
-                  if (!doc.isPlainText)
+                  if (!doc.isPlainText && !tight)
                     SizedBox(
                       height: 60,
                       child: Row(

@@ -82,6 +82,12 @@ class CollaborationSession {
   String status = '端末内に保存済み・同期待ち';
   bool localFailure = false;
   Uint8List? _unsaved;
+  int _localRevision = 0;
+  int get localRevision => _localRevision;
+  bool get publicationPending =>
+      _closed || localFailure || _unsaved != null ||
+      _db.select('SELECT 1 FROM blocks WHERE published=0 LIMIT 1').isNotEmpty;
+  bool exchangeVerified = false;
   bool paused = false;
 
   static Future<void> _publish(String staged, String finalPath) =>
@@ -182,6 +188,7 @@ class CollaborationSession {
     try {
       _db.execute('INSERT OR IGNORE INTO blocks VALUES (?,?,0)', [id, delta]);
       _known.add(id);
+      _localRevision++;
       _unsaved = null;
       localFailure = false;
     } catch (_) {
@@ -300,6 +307,7 @@ class CollaborationSession {
   }
 
   Future<void> _exchange() async {
+    exchangeVerified = false;
     try {
       if (!await directory.exists()) {
         throw const FileSystemException('共有フォルダーが見つかりません');
@@ -418,6 +426,7 @@ class CollaborationSession {
       }
       if (_pendingNotice.isNotEmpty) await _announce();
       if (!localFailure && !paused) {
+        exchangeVerified = !damaged;
         _setStatus(
           damaged
               ? '一部の更新を検証できません。端末内の履歴を保持して再試行します。'
@@ -522,6 +531,11 @@ class CollaborationSession {
     } on FileSystemException {
       // The operation itself is durable. Retry this hint on the next poll.
     }
+  }
+
+  Future<bool> authenticBlock(File file, String name) async {
+    if (!_name.hasMatch(name) || _closed) return false;
+    return await _verified(file, name.substring(0, 64), utf8.encode('TNote/1/$room')) != null;
   }
 
   Future<Uint8List?> _verified(File file, String id, List<int> aad) async {

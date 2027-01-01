@@ -517,7 +517,8 @@ class NoteEditorState extends State<NoteEditor>
   }
 
   void _pointerDown(PointerDownEvent event) {
-    if (!widget.active || event.kind != PointerDeviceKind.mouse) return;
+    if (!widget.active || defaultTargetPlatform == TargetPlatform.iOS ||
+        event.kind != PointerDeviceKind.mouse) { return; }
     if (event.buttons == kSecondaryMouseButton) {
       _stopDrag();
       _rememberSelectionView();
@@ -890,6 +891,10 @@ class NoteEditorState extends State<NoteEditor>
                     ),
                   ),
                 );
+                if (defaultTargetPlatform == TargetPlatform.iOS &&
+                    MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom < 350) {
+                  return const SizedBox.shrink();
+                }
                 if (constraints.maxWidth < 760) {
                   return Column(
                     mainAxisSize: MainAxisSize.min,
@@ -953,7 +958,7 @@ class NoteEditorState extends State<NoteEditor>
               config: QuillEditorConfig(
                 editorKey: _editorKey,
                 enableInteractiveSelection: true,
-                enableSelectionToolbar: false,
+                enableSelectionToolbar: defaultTargetPlatform == TargetPlatform.iOS,
                 onTapOutside: (event, focus) {
                   if (!_menuOpen &&
                       (widget.desktop ||
