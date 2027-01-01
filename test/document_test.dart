@@ -233,6 +233,65 @@ void main() {
     controller.deleteTab(doc, doc.activeTab);
     expect(doc.tabs.length, 1);
   });
+  DocumentController mobile() => DocumentController(
+    store: store,
+    recovery: controller.recovery,
+    startTimers: false,
+    restoreLocalDrafts: true,
+  );
+
+  test('iOS更新後は下書きの文字・書式とタブを元ファイルから切り離して復元する', () async {
+    final path = target('共有 原本.tnote');
+    final doc = controller.create();
+    expect(await controller.save(doc, destination: path), isTrue);
+    final original = await File(path).readAsBytes();
+    const text = 'あか\n\nたな\n';
+    const delta = [
+      {
+        'insert': text,
+        'attributes': {'bold': true},
+      },
+    ];
+    controller.editRich(doc, doc.activeTab, delta, text);
+    await controller.recovery.write(doc);
+    final next = mobile();
+    addTearDown(next.dispose);
+    await next.initialize();
+    final copy = next.current!;
+    expect(copy.path, isNull);
+    expect(copy.fingerprint, isNull);
+    expect(copy.activeTabId, doc.activeTabId);
+    expect(copy.activeTab.text, text);
+    expect(copy.activeTab.delta, doc.activeTab.delta);
+    expect(copy.dirty, isTrue);
+    expect(next.recoverable, isEmpty);
+    await next.flushAll();
+    expect(await File(path).readAsBytes(), original);
+    expect((await next.recovery.load()).single.activeTab.text, text);
+    await next.closeWorkspace(discard: true);
+    expect(await next.recovery.load(), isEmpty);
+  });
+
+  test('iOSでは共有テキストを再起動後も重複させず編集と明示的な終了を保持する', () async {
+    final first = mobile();
+    addTearDown(first.dispose);
+    await first.initialize();
+    final doc = await first.importSharedText(id: 'inbox-a', text: '元');
+    first.edit(doc, doc.activeTab, '変更済み\n');
+    await first.flushAll();
+    final next = mobile();
+    addTearDown(next.dispose);
+    await next.initialize();
+    final copy = await next.importSharedText(id: 'inbox-a', text: '元');
+    expect(next.documents, hasLength(1));
+    expect(copy.activeTab.text, '変更済み\n');
+    next.edit(copy, copy.activeTab, 'さらに変更');
+    await next.flushAll();
+    expect((await next.recovery.load()).single.activeTab.text, 'さらに変更');
+    await next.close(copy, discard: true);
+    expect(await next.recovery.load(), isEmpty);
+  });
+
   test('保存先未指定の下書きを復元できる', () async {
     final doc = controller.create();
     controller.edit(doc, doc.activeTab, '突然終了の前の文章');

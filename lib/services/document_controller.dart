@@ -32,6 +32,7 @@ class DocumentController extends ChangeNotifier {
     TextFileService? textFiles,
     AppSettings? settings,
     this.startTimers = true,
+    this.restoreLocalDrafts = false,
   }) : settings = settings ?? AppSettings(),
        textFiles = textFiles ?? TextFileService();
   final DocumentStore store;
@@ -42,6 +43,7 @@ class DocumentController extends ChangeNotifier {
   final TextFileService textFiles;
   final AppSettings settings;
   final bool startTimers;
+  final bool restoreLocalDrafts;
   final List<NoteDocument> documents = [];
   List<NoteDocument> recoverable = [];
   NoteDocument? current;
@@ -80,6 +82,17 @@ class DocumentController extends ChangeNotifier {
       workspaceDocuments.any((doc) => doc.requiresSaveConfirmation);
   Future<void> initialize() async {
     recoverable = await recovery.load();
+    if (restoreLocalDrafts && recoverable.isNotEmpty) {
+      // A file provider URL or lock can be stale after an update. Recover a
+      // local copy and require an explicit save before touching the original.
+      for (final draft in recoverable) {
+        draft
+          ..path = null
+          ..sourcePath = null
+          ..fingerprint = null;
+      }
+      await restore();
+    }
     if (startTimers) {
       _periodic = Timer.periodic(const Duration(seconds: 5), (_) => flushAll());
       _conflictTimer = Timer.periodic(
@@ -534,10 +547,24 @@ class DocumentController extends ChangeNotifier {
         return;
       }
       final path = destination ?? doc.sourcePath;
-      if (path == null) return;
+      if (path == null) {
+        if (restoreLocalDrafts && doc.dirty) {
+          try {
+            await recovery.write(doc);
+          } catch (error) {
+            doc.error = userError(error);
+            notifyListeners();
+          }
+        }
+        return;
+      }
+      final revision = doc.revision;
       doc.saving = true;
       notifyListeners();
       try {
+        if (restoreLocalDrafts && doc.dirty) {
+          await recovery.write(NoteDocument.fromJson(doc.toJson()));
+        }
         if (doc.sourcePath != null &&
             _samePath(doc.sourcePath, path) &&
             await File(path).exists()) {
@@ -563,10 +590,14 @@ class DocumentController extends ChangeNotifier {
           ..customName = p.basename(canonical)
           ..textEncoding = selectedEncoding
           ..fingerprint = fingerprint
-          ..savedRevision = doc.revision
+          ..savedRevision = restoreLocalDrafts ? revision : doc.revision
           ..error = null
           ..externallyModified = false;
-        await recovery.remove(doc);
+        if (doc.dirty) {
+          await recovery.write(doc);
+        } else {
+          await recovery.remove(doc);
+        }
         await recents?.touch(canonical, limit: settings.recentLimit);
         success = true;
       } catch (error) {
@@ -582,9 +613,10 @@ class DocumentController extends ChangeNotifier {
   Future<void> flushAll() async {
     await _queue;
     for (final doc in List<NoteDocument>.of(documents)) {
-      if (doc.isExternalText &&
+      if (doc.isPlainText &&
           doc.dirty &&
-          doc.sourcePath != null &&
+          (restoreLocalDrafts ||
+              (doc.isExternalText && doc.sourcePath != null)) &&
           !doc.saving &&
           !doc.readOnly) {
         await saveExternalText(doc);
@@ -786,6 +818,7 @@ class DocumentController extends ChangeNotifier {
 
   Future<void> close(NoteDocument doc, {bool discard = false}) async {
     if (doc.source != DocumentSource.tnoteDocument) {
+      if (restoreLocalDrafts) await _queue;
       if (doc.dirty && !discard) {
         throw StateError('保存前にファイルを閉じることはできません。');
       }
