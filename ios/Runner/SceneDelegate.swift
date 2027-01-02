@@ -276,6 +276,15 @@ private enum NoteBridge {
     config.timeoutIntervalForResource=25
     return config
   }
+  // Keep only the latest transport outcome locally. Never log URLs, request
+  // contents, enrollment data, document identifiers or server responses.
+  @MainActor private static func outcome(_ stage: String, _ code: Int, _ cfg: Session) {
+    let key = "TNoteLastDriveTransport"
+    let label = "\(stage)/\(code)/\(cfg.cellular ? "mobile" : "local")"
+    if UserDefaults.standard.string(forKey:key) != label {
+      UserDefaults.standard.set(label,forKey:key)
+    }
+  }
   @MainActor private static var pooled: (data: Data, client: URLSession, pin: Pin)?
   @MainActor private static func connect(_ cfg: Session, _ data: Data, _ digest: String) {
     pooled?.client.invalidateAndCancel()
@@ -316,17 +325,20 @@ private enum NoteBridge {
     do {
       (body, response) = try await active.client.data(for: request)
     } catch {
+      outcome("transport", (error as NSError).code, cfg)
       // End the rejected handshake first. URLSession can serialize requests
       // to the same origin while its trust callback is outstanding.
       if let candidate = active.pin.candidate, pooled?.client === active.client,
          try await confirm(cfg, id: id, digest: candidate),
          pooled?.client === active.client {
+        outcome("revalidated", 0, cfg)
         connect(cfg, data, candidate)
       }
       // DriveSync will retry from the journal with a new nonce and signature.
       throw Failure.network
     }
     let code=(response as? HTTPURLResponse)?.statusCode
+    outcome("response", code ?? 0, cfg)
     if code==403 || code==401 { throw Failure.denied }
     guard code==200,body.count<=5600000,try read(id)==data else { throw Failure.network }
     return body
