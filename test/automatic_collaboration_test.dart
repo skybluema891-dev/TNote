@@ -139,6 +139,38 @@ void main() {
         code: room.key,
       );
 
+  test('Windows再表示は確定済み履歴を二重に再生せず未送信も残す', () async {
+    final (temp, source, before) = await fixture();
+    addTearDown(() => temp.delete(recursive: true));
+    final support = Directory(p.join(temp.path, 'local'));
+    Future<AutomaticRoom> reopen() =>
+        AutomaticCollaboration.prepare(source: source, support: support);
+    final room = await reopen();
+    final first = await open(support, room);
+    await first.sync();
+    final tab = first.replica.workspace().documents.first.activeTab.id;
+    final count = first.history.length;
+    await first.shutdown();
+    expect(count, isPositive);
+    final second = await open(support, await reopen());
+    expect(second.history.length, count);
+    second.paused = true;
+    second.edit((replica) => replica.applyText(tab, [
+      {'insert': '切断中'},
+    ]));
+    await second.shutdown();
+    final third = await open(support, await reopen());
+    try {
+      expect(third.replica.body(tab).toString(), contains('切断中'));
+      await third.sync();
+      expect(third.history.length, count + 1);
+      expect(await DocumentStore().currentFingerprint(source.path), before);
+      expect(third.room, room.room);
+    } finally {
+      await third.shutdown();
+    }
+  }, skip: !Platform.isWindows);
+
   // The two directories have no shared filesystem visibility. Replicate only
   // immutable blocks and intentionally deliver them out of order without the index.
   Future<void> deliver(Directory from, Directory to) async {

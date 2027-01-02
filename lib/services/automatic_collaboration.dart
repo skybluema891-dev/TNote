@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
+import 'package:sqlite3/sqlite3.dart' show OpenMode;
 import 'package:path/path.dart' as p;
 import 'package:unorm_dart/unorm_dart.dart' as unicode;
 
@@ -89,7 +90,9 @@ class AutomaticCollaboration {
     // MA Drive supplied an existing association. Its authenticated exchange,
     // including the genesis operation, is read once by the editor. Opening the
     // database twice replays every edit twice and can seed a missing history.
-    if (stableScope != null && record != null) {
+    if (record != null &&
+        (stableScope != null ||
+            (Platform.isWindows && _publishedRoom(cache, result)))) {
       await _ensureNoLegacyWriter(canonical);
       if (await store.currentFingerprint(canonical.path) != fingerprint) {
         throw _changed;
@@ -175,6 +178,35 @@ class AutomaticCollaboration {
       return result;
     } finally {
       await session.shutdown();
+    }
+  }
+
+  // A Windows reopen already has an authenticated local history. The editor
+  // will open and replay that same database. This read-only probe only skips
+  // duplicate preparation, never the editor's validation or exchange.
+  static bool _publishedRoom(Directory cache, AutomaticRoom target) {
+    final path = p.join(target.cacheIn(cache).path, '${target.room}.sqlite');
+    if (FileSystemEntity.typeSync(path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return false;
+    }
+    final db = openNoteDatabase(path, OpenMode.readOnly);
+    try {
+      final rows = db.select(
+        'SELECT id FROM blocks WHERE published=1 '
+        'AND NOT EXISTS (SELECT 1 FROM blocks WHERE published<>1) '
+        'ORDER BY rowid LIMIT 1',
+      );
+      if (rows.isEmpty) return false;
+      final id = rows.single['id'];
+      if (id is! String || !_id.hasMatch(id)) return false;
+      final first = p.join(
+        target.directory.path, 'TNote-${target.room}', '$id.op',
+      );
+      return FileSystemEntity.typeSync(windowsLongPath(first), followLinks: false)
+          == FileSystemEntityType.file;
+    } finally {
+      db.close();
     }
   }
 
