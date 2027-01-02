@@ -45,7 +45,7 @@ void main() {
           'name': p.basename(file.path),
           'room': room,
           'operations': names,
-          'timing': {'tap': 1000, 'name': 'private', 'open': 2},
+          'timing': {'tap': 1000, 'name': 'private', 'open': 2, 'scoped': 1, 'pairMs': 25},
         }),
       );
       return DriveDocument.resolve(DriveDocument.prefix + id, root: root);
@@ -65,6 +65,8 @@ void main() {
     expect(records.single, {
       'tap': 1000,
       'open': 2,
+      'scoped': 1,
+      'pairMs': 25,
       'received': 1250,
       'ready': 1333,
       'totalMs': 333,

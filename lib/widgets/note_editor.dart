@@ -56,6 +56,7 @@ class NoteEditor extends StatefulWidget {
     required this.fontSize,
     required this.readOnly,
     this.active = true,
+    this.focusOnOpen = true,
     this.desktop = false,
     this.restoredPosition,
     this.onOperation,
@@ -65,6 +66,7 @@ class NoteEditor extends StatefulWidget {
   final double fontSize;
   final bool readOnly;
   final bool active;
+  final bool focusOnOpen;
   final bool desktop;
   final EditorPosition? restoredPosition;
   final void Function(List<dynamic> operations)? onOperation;
@@ -140,7 +142,9 @@ class NoteEditorState extends State<NoteEditor>
     if (widget.desktop) windowManager.addListener(this);
     _listenToDocument();
     if (widget.onOperation != null) _controller.addListener(_publishLocal);
-    if (widget.active && restored == null) _focusWhenActive();
+    if (widget.active && restored == null && widget.focusOnOpen) {
+      _focusWhenActive();
+    }
   }
 
   void _listenToDocument() {

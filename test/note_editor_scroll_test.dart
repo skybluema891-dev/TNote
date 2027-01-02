@@ -14,6 +14,29 @@ import 'package:tnote/services/recovery_store.dart';
 import 'package:tnote/widgets/note_editor.dart';
 
 void main() {
+  testWidgets('共有文書を読むときはタップするまでキーボードを開かない', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: const [FlutterQuillLocalizations.delegate],
+      home: Scaffold(
+        body: NoteEditor(
+          tab: NoteTab(id: 'read', name: '確認', createdAt: '', updatedAt: '', text: '日本語\n\n本文'),
+          focusOnOpen: false,
+          fontSize: 16,
+          readOnly: false,
+          onChanged: (_, _) {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final view = find.byType(QuillEditor);
+    final editor = tester.widget<QuillEditor>(view);
+    expect(editor.focusNode.hasFocus, isFalse);
+    await tester.tapAt(tester.getTopLeft(view) + const Offset(32, 21));
+    await tester.pumpAndSettle();
+    expect(editor.focusNode.hasFocus, isTrue);
+    expect(editor.controller.document.toPlainText(), '日本語\n\n本文\n');
+  });
+
   testWidgets('長文でコピー・背景更新・端のドラッグ選択を行う', (tester) async {
     final directory = Directory.systemTemp.createTempSync('tnote-editor-test-');
     final state = DocumentController(

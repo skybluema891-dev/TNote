@@ -1064,6 +1064,9 @@ class CollaborationScreenState extends State<CollaborationScreen> with WidgetsBi
                           key: _editor,
                           tab: _model!,
                           restoredPosition: _restored,
+                          // Keep the body visible when reading a shared note on iOS.
+                          focusOnOpen: !Platform.isIOS || _drive == null ||
+                              _model!.delta.length == 1 && _model!.delta.first['insert'] == '\n',
                           desktop:
                               Platform.isWindows ||
                               Platform.isMacOS ||
