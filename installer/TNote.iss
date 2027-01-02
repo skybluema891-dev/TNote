@@ -30,7 +30,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ChangesAssociations=yes
 CloseApplications=no
 RestartApplications=no
-SetupMutex=TNote.Setup.5D33876C
+; Keep the wizard exclusive until it exits. The runner's marker is shorter
+; lived so the optional postinstall launch cannot collide with this wizard.
+SetupMutex=TNote.Installer.5D33876C
 VersionInfoVersion={#MyAppVersion}.{#MyBuildNumber}
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription=TNote セットアップ
@@ -64,10 +66,11 @@ Root: HKA; Subkey: "Software\Classes\.log\OpenWithProgids"; ValueType: none; Val
 
 [Run]
 Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "必要なWindows実行環境を確認しています..."; Flags: waituntilterminated; Check: NeedsVCRuntime
-Filename: "{app}\{#MyAppExeName}"; Description: "TNoteを起動する"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "TNoteを起動する"; Flags: nowait postinstall skipifsilent; BeforeInstall: ReleaseRunnerGuard
 
 [Code]
 const
+  SetupGuard = 'TNote.Setup.5D33876C';
   RunningMutex = 'TNote.Running.5D33876C';
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{5D33876C-42D7-4DBB-B769-859706D4D663}_is1';
   ReparsePoint = $400;
@@ -75,12 +78,15 @@ const
   UpdateVersion = '{#MyAppVersion}+{#MyBuildNumber}';
 
 var
+  RunnerGuard: THandle;
   AutomaticUpdate: Boolean;
   BackupReady: Boolean;
   InstallStarted: Boolean;
   InstallCompleted: Boolean;
   RollbackDir: String;
 
+function CreateMutex(Attributes: LongWord; InitialOwner: Boolean; Name: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall';
 function OpenProcess(Access: LongWord; Inherit: Boolean; ProcessID: LongWord): THandle;
   external 'OpenProcess@kernel32.dll stdcall';
 function WaitForSingleObject(Handle: THandle; Milliseconds: LongWord): LongWord;
@@ -90,11 +96,28 @@ function CloseHandle(Handle: THandle): Boolean;
 function GetFileAttributes(FileName: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
 
+procedure ReleaseRunnerGuard();
+begin
+  if RunnerGuard <> 0 then begin
+    CloseHandle(RunnerGuard);
+    RunnerGuard := 0;
+  end;
+end;
+
 function InitializeSetup(): Boolean;
 var
   Parent: Integer;
   ProcessHandle: THandle;
 begin
+  // Also exclude previous installers which own the original mutex. Hold
+  // it over the process check, file replacement and any failure rollback.
+  RunnerGuard := CreateMutex(0, False, SetupGuard);
+  if (RunnerGuard = 0) or (DLLGetLastError = 183) then begin
+    ReleaseRunnerGuard();
+    SuppressibleMsgBox('別の更新が終了してから、もう一度実行してください。', mbError, MB_OK, IDOK);
+    Result := False;
+    Exit;
+  end;
   AutomaticUpdate := ExpandConstant('{param:TNOTEUPDATEPID|}') <> '';
   Result := True;
   if not AutomaticUpdate then Exit;
@@ -219,6 +242,7 @@ begin
     else
       Log('Application rollback could not finish. Previous application is retained in ' + RollbackDir);
   end;
+  ReleaseRunnerGuard();
 end;
 
 function NeedsVCRuntime(): Boolean;
