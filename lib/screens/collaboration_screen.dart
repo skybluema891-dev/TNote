@@ -802,6 +802,7 @@ class CollaborationScreenState extends State<CollaborationScreen> {
     setState(() {
       s.paused = !s.paused;
       s.status = s.paused ? '通信を一時停止中・端末内に保存済み' : '端末内に保存済み・同期待ち';
+      _drive?.pauseChanged();
     });
     await s.sync();
   }
@@ -983,7 +984,7 @@ class CollaborationScreenState extends State<CollaborationScreen> {
                         ),
                 ),
                 if (_title != null && !_smallKeyboard(context)) _strip(false),
-                if (_drive != null && !s.localFailure && !s.paused)
+                if (_drive != null && !s.localFailure)
                   ValueListenableBuilder<String>(
                     valueListenable: _drive!.status,
                     builder: (_, text, _) => SafeArea(top: false,
@@ -991,10 +992,10 @@ class CollaborationScreenState extends State<CollaborationScreen> {
                         const SizedBox(width: 6), const Icon(Icons.cloud_sync_outlined, size: 18),
                         const SizedBox(width: 6),
                         Expanded(child: Text(text,maxLines: 2,style: const TextStyle(fontSize:12))),
-                        if (_drive!.needsConnection)
+                        if (!s.paused && _drive!.needsConnection)
                           TextButton(onPressed:()=>_run(_drive!.doc.reconnect),
                             child:const Text('再接続'))
-                        else IconButton(tooltip:'MA Driveを開く',visualDensity:VisualDensity.compact,
+                        else if (!s.paused) IconButton(tooltip:'MA Driveを開く',visualDensity:VisualDensity.compact,
                           onPressed:()=>_run(DriveDocument.choose),icon:const Icon(Icons.open_in_new,size:18)),
                       ])),
                   )

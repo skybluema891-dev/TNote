@@ -110,6 +110,7 @@ class DriveSync with WidgetsBindingObserver {
       !_stopped && _foreground && !session.paused && !session.localFailure;
   void start() {
     WidgetsBinding.instance.addObserver(this);
+    if (session.paused) pauseChanged();
     unawaited(_tick());
   }
 
@@ -128,6 +129,13 @@ class DriveSync with WidgetsBindingObserver {
   }
 
   bool needsConnection = false;
+  void pauseChanged() {
+    if (_stopped) return;
+    status.value = session.paused
+        ? '通信を一時停止中・端末内に保存済み'
+        : '端末に保存済み・MA Driveに同期待ち';
+  }
+
   void markPending() {
     if (!needsConnection) _report('端末に保存済み・MA Driveに同期待ち');
   }
@@ -149,7 +157,7 @@ class DriveSync with WidgetsBindingObserver {
   }
 
   void _report(String text) {
-    if (!_stopped) status.value = text;
+    if (!_stopped && !session.paused) status.value = text;
   }
 
   Future<void> _tick() async {

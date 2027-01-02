@@ -183,6 +183,15 @@ void main() {
     for (var i = 0; i < 6; i++) {
       await open(i);
     }
+    final paused = links[5]!;
+    sessions[5]!.paused = true;
+    paused.pauseChanged();
+    paused.markPending();
+    await paused.exchange();
+    expect(paused.status.value, contains('一時停止中'));
+    sessions[5]!.paused = false;
+    paused.pauseChanged();
+    expect(paused.status.value, contains('同期待ち'));
     final tab = doc.activeTabId;
     final timer = Stopwatch()..start();
     for (var i = 0; i < 6; i++) {
