@@ -170,6 +170,7 @@ class DriveDocument {
             'prepared',
             'grant',
             'originalMs',
+            'parallelLinkMs',
             'pairMs',
             'scoped',
             'inventoryMs',

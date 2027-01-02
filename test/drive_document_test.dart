@@ -50,7 +50,7 @@ void main() {
           'name': p.basename(file.path),
           'room': room,
           'operations': names,
-          'timing': {'tap': 1000, 'name': 'private', 'open': 2, 'scoped': 1, 'pairMs': 25},
+          'timing': {'tap': 1000, 'name': 'private', 'open': 2, 'scoped': 1, 'pairMs': 25, 'parallelLinkMs': 10},
         }),
       );
       return DriveDocument.resolve(DriveDocument.prefix + id, root: root);
@@ -72,6 +72,7 @@ void main() {
       'open': 2,
       'scoped': 1,
       'pairMs': 25,
+      'parallelLinkMs': 10,
       'received': 1250,
       'ready': 1333,
       'totalMs': 333,
