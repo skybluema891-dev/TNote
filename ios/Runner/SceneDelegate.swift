@@ -177,7 +177,8 @@ private enum NoteBridge {
     return data
   }
   enum Failure: Error { case locked, expired, network, denied, unregistered }
-  struct Session: Decodable {
+  struct Session: Decodable, Equatable {
+    let hostId, hostKey: String?
     let scope,endpoint,pin,authority,device,token,key,proof: String
     let until: Int64
     let cellular: Bool
@@ -187,23 +188,89 @@ private enum NoteBridge {
     SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined()
   }
 
+  // A Host restart replaces the TLS leaf. Authenticate the replacement
+  // with MA Drive's existing public challenge, before releasing the POST.
+  struct HostIdentity: Decodable {
+    let id, certificate, signature: String
+    func verifies(_ cfg: Session, challenge: String, digest: String) throws -> Bool {
+      guard id == cfg.hostId, certificate == digest,
+            let encoded = cfg.hostKey, let raw = Data(base64Encoded: encoded),
+            let signed = Data(base64Encoded: signature) else { return false }
+      let key = try Curve25519.Signing.PublicKey(rawRepresentation: raw)
+      let message = try JSONSerialization.data(withJSONObject:
+        ["MA-Drive-TLS-v1", cfg.authority, id, challenge, digest], options: [.withoutEscapingSlashes])
+      return key.isValidSignature(signed, for: message)
+    }
+  }
+
+  private static func confirm(_ cfg: Session, id: String, digest: String) async throws -> Bool {
+    var random = [UInt8](repeating: 0, count: 24)
+    guard cfg.hostKey != nil, cfg.hostId != nil,
+          SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else { return false }
+    let nonce = Data(random).base64EncodedString()
+      .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+    guard let url = URL(string: cfg.endpoint + "/tls-identity?challenge=" + nonce) else { return false }
+    // The probe is pinned to exactly the candidate leaf, with no credentials,
+    // body, redirects, shared cache or recursive certificate refresh.
+    let probe = URLSession(configuration: configuration(cfg), delegate: Pin(digest), delegateQueue: nil)
+    defer { probe.invalidateAndCancel() }
+    let (bytes, response) = try await probe.bytes(from: url)
+    guard (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
+    var body = Data()
+    for try await byte in bytes {
+      guard body.count < 4096 else { return false }
+      body.append(byte)
+    }
+    let identity = try JSONDecoder().decode(HostIdentity.self, from: body)
+    guard try identity.verifies(cfg, challenge: nonce, digest: digest),
+          let current = try read(id),
+          try JSONDecoder().decode(Session.self, from: current) == cfg,
+          cfg.until > Int64(Date().timeIntervalSince1970 * 1000) else { return false }
+    return true
+  }
+
   private final class Pin: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     let digest: String
-    init(_ value:String) { digest=value }
-    func urlSession(_ session:URLSession,didReceive challenge:URLAuthenticationChallenge,
-                    completionHandler:@escaping(URLSession.AuthChallengeDisposition,URLCredential?)->Void) {
-      guard challenge.protectionSpace.authenticationMethod==NSURLAuthenticationMethodServerTrust,
-            let trust=challenge.protectionSpace.serverTrust,
-            let leaf=(SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
-            NoteBridge.hash(SecCertificateCopyData(leaf) as Data)==digest else {
-        completionHandler(.cancelAuthenticationChallenge,nil)
-        return
+    let grant: (String, Session)?
+    init(_ value: String, grant: (String, Session)? = nil) {
+      digest = value
+      self.grant = grant
+    }
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
+      -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+      guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+            let trust = challenge.protectionSpace.serverTrust,
+            let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else {
+        return (.cancelAuthenticationChallenge, nil)
       }
-      completionHandler(.useCredential,URLCredential(trust:trust))
+      let candidate = NoteBridge.hash(SecCertificateCopyData(leaf) as Data)
+      if candidate != digest {
+        guard #available(iOS 18.0, *), let (id, cfg) = grant,
+              let start = SecCertificateCopyNotValidBeforeDate(leaf) as Date?,
+              let end = SecCertificateCopyNotValidAfterDate(leaf) as Date?,
+              start <= Date(), end > Date(),
+              (try? await NoteBridge.confirm(cfg, id: id, digest: candidate)) == true else {
+          return (.cancelAuthenticationChallenge, nil)
+        }
+      }
+      return (.useCredential, URLCredential(trust: trust))
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,
                     willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,
                     completionHandler:@escaping(URLRequest?)->Void) { completionHandler(nil) }
+  }
+  private static func configuration(_ cfg: Session) -> URLSessionConfiguration {
+    let config=URLSessionConfiguration.ephemeral
+    config.allowsCellularAccess=cfg.cellular
+    config.allowsExpensiveNetworkAccess=cfg.cellular
+    config.allowsConstrainedNetworkAccess=false
+    config.waitsForConnectivity=false
+    config.urlCache=nil
+    config.httpShouldSetCookies=false
+    config.urlCredentialStorage=nil
+    config.timeoutIntervalForRequest=7
+    config.timeoutIntervalForResource=25
+    return config
   }
   private static var pooled: (Data,URLSession)?
   @MainActor static func post(_ id:String,_ bytes:Data) async throws -> Data {
@@ -217,17 +284,8 @@ private enum NoteBridge {
           cfg.key==key.publicKey.rawRepresentation.base64EncodedString() else { throw Failure.expired }
     if pooled?.0 != data {
       pooled?.1.invalidateAndCancel()
-      let config=URLSessionConfiguration.ephemeral
-      config.allowsCellularAccess=cfg.cellular
-      config.allowsExpensiveNetworkAccess=cfg.cellular
-      config.allowsConstrainedNetworkAccess=false
-      config.waitsForConnectivity=false
-      config.urlCache=nil
-      config.httpShouldSetCookies=false
-      config.urlCredentialStorage=nil
-      config.timeoutIntervalForRequest=7
-      config.timeoutIntervalForResource=25
-      pooled=(data,URLSession(configuration:config,delegate:Pin(cfg.pin),delegateQueue:nil))
+      pooled = (data, URLSession(configuration: configuration(cfg),
+        delegate: Pin(cfg.pin, grant: (id, cfg)), delegateQueue: nil))
     }
     var nonceBytes=[UInt8](repeating:0,count:24)
     guard SecRandomCopyBytes(kSecRandomDefault,24,&nonceBytes)==errSecSuccess else { throw Failure.locked }
