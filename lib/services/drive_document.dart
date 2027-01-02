@@ -262,13 +262,21 @@ class DriveSync with WidgetsBindingObserver {
     }
   }
 
+  // Stop before a request can reach a slightly faster Host after expiry.
+  // Read the grant again at that boundary in case MA Drive has renewed it.
+  static bool stopForExpiry(int until, DateTime now) =>
+      until <= now.millisecondsSinceEpoch + 3000;
+
   Future<void> _checkGrant() async {
     if (!Platform.isIOS) return;
     final now = DateTime.now();
-    if (_nextCheck?.isAfter(now) == true) return;
+    if (_nextCheck?.isAfter(now) == true && _until != null &&
+        !stopForExpiry(_until!, now)) {
+      return;
+    }
     final end = await doc.expiry();
     if (end == null) throw PlatformException(code: 'unregistered');
-    if (end <= now.millisecondsSinceEpoch) {
+    if (stopForExpiry(end, DateTime.now())) {
       throw PlatformException(code: 'renew');
     }
     _until = end;
@@ -287,7 +295,7 @@ class DriveSync with WidgetsBindingObserver {
   }
 
   static String failureMessage(String code) => switch (code) {
-    'renew' => '文書の有効期限が切れました。再接続で権限を更新',
+    'renew' => '文書の有効期限のため同期を停止。再接続で更新',
     'denied' => 'アクセス拒否。MA Driveで登録・権限を確認',
     'unregistered' => '文書の許可がありません。MA Driveで登録を確認',
     'locked' => '端末のロック解除後に再接続',
@@ -336,7 +344,12 @@ class DriveSync with WidgetsBindingObserver {
     }
   }
 
-  Future<Map<String, dynamic>> _call(Map<String, dynamic> data) {
+  Future<Map<String, dynamic>> _call(Map<String, dynamic> data) async {
+    // A multi-part exchange can span the entire remaining grant.
+    if (Platform.isIOS && _until != null &&
+        stopForExpiry(_until!, DateTime.now())) {
+      await _checkGrant();
+    }
     if (!_active || session.room != doc.room) throw StateError('同期を停止中');
     return post({'scope': doc.scope, 'room': doc.room, ...data});
   }

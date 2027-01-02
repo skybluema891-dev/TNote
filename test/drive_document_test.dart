@@ -22,6 +22,11 @@ void main() {
       DriveSync.renewalDue(expiry, now.add(const Duration(hours: 1))),
       isTrue,
     );
+    expect(DriveSync.stopForExpiry(expiry, now), isFalse);
+    final boundary = now.add(const Duration(minutes: 9, seconds: 57));
+    expect(DriveSync.stopForExpiry(expiry + 1, boundary), isFalse);
+    expect(DriveSync.stopForExpiry(expiry, boundary), isTrue);
+    expect(DriveSync.stopForExpiry(expiry, now.add(const Duration(hours: 1))), isTrue);
     expect(DriveSync.failureMessage('renew'), contains('期限'));
     expect(DriveSync.failureMessage('denied'), contains('登録'));
     expect(DriveSync.failureMessage('offline'), contains('自動再試行'));
