@@ -107,13 +107,15 @@ class NoteEditorState extends State<NoteEditor>
     scroll: _scrollController.hasClients ? _scrollController.offset : 0,
   );
 
-  bool get inputInProgress {
+  bool get inputInProgress =>
+      _dragPointer != null || _touchWord != null || _composing;
+
+  bool get _composing {
     final editor = _editorKey.currentState;
     final composing = editor is QuillRawEditorState
         ? editor.composingRange.value
         : TextRange.empty;
-    return _dragPointer != null ||
-        (composing.isValid && !composing.isCollapsed);
+    return composing.isValid && !composing.isCollapsed;
   }
 
   @override
@@ -520,6 +522,41 @@ class NoteEditorState extends State<NoteEditor>
     if (state != AppLifecycleState.resumed) _stopDrag();
   }
 
+  // The iOS default only moves a caret, even when the menu offers Copy.
+  // Respect upstream affinity at a Japanese word boundary and keep the
+  // original word anchored if the keyboard moves the viewport during a drag.
+  TextRange? _touchWord;
+
+  bool _selectTouchWords(Offset point, {required bool start}) {
+    if (start) _touchWord = null;
+    final renderer = _editorKey.currentState?.renderEditor;
+    if (!widget.active || renderer == null || !renderer.attached ||
+        _composing) {
+      return false;
+    }
+    final hit = renderer.getPositionForOffset(point);
+    final word = renderer.getWordBoundary(hit);
+    final end = _controller.document.length - 1;
+    if (start) {
+      if (!word.isValid || word.isCollapsed || word.end > end ||
+          word.textInside(_controller.document.toPlainText()).trim().isEmpty) {
+        return false;
+      }
+      _touchWord = word;
+    }
+    final first = _touchWord;
+    if (first == null || !word.isValid || first.end > end) return false;
+    final reverse = word.start < first.start;
+    renderer.onSelectionChanged(
+      TextSelection(
+        baseOffset: reverse ? first.end : first.start,
+        extentOffset: reverse ? word.start : word.end.clamp(first.end, end),
+      ),
+      SelectionChangedCause.longPress,
+    );
+    return true;
+  }
+
   void _pointerDown(PointerDownEvent event) {
     if (!widget.active || defaultTargetPlatform == TargetPlatform.iOS ||
         event.kind != PointerDeviceKind.mouse) { return; }
@@ -655,6 +692,7 @@ class NoteEditorState extends State<NoteEditor>
   }
 
   void _pointerEnd(PointerEvent event) {
+    _touchWord = null;
     if (event.pointer != _dragPointer) return;
     final edge = _edge;
     if (event is PointerUpEvent &&
@@ -679,6 +717,7 @@ class NoteEditorState extends State<NoteEditor>
   }
 
   void _stopDrag() {
+    _touchWord = null;
     _stopEdge();
     _dragPointer = null;
     _dragAnchor = null;
@@ -961,6 +1000,12 @@ class NoteEditorState extends State<NoteEditor>
               scrollController: _scrollController,
               config: QuillEditorConfig(
                 editorKey: _editorKey,
+                onSingleLongTapStart: defaultTargetPlatform == TargetPlatform.iOS
+                    ? (details, _) => _selectTouchWords(details.globalPosition, start: true)
+                    : null,
+                onSingleLongTapMoveUpdate: defaultTargetPlatform == TargetPlatform.iOS
+                    ? (details, _) => _selectTouchWords(details.globalPosition, start: false)
+                    : null,
                 enableInteractiveSelection: true,
                 enableSelectionToolbar: defaultTargetPlatform == TargetPlatform.iOS,
                 onTapOutside: (event, focus) {

@@ -14,6 +14,51 @@ import 'package:tnote/services/recovery_store.dart';
 import 'package:tnote/widgets/note_editor.dart';
 
 void main() {
+  testWidgets('iOSの長押しと範囲選択はコピーでき、指を離すとスクロールできる', (tester) async {
+    final clipboard = _mockClipboard(tester);
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: const [FlutterQuillLocalizations.delegate],
+      home: Scaffold(
+        body: NoteEditor(
+          tab: NoteTab(
+            id: 'touch', name: '確認', createdAt: '', updatedAt: '',
+            text: List.filled(70, '長文の日本語を選択する').join('\n'),
+          ),
+          focusOnOpen: false,
+          fontSize: 16,
+          readOnly: false,
+          onChanged: (_, _) {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final view = find.byType(QuillEditor);
+    final editor = tester.widget<QuillEditor>(view);
+    final start = tester.getTopLeft(view) + const Offset(33, 32);
+    final gesture = await tester.startGesture(start);
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(editor.controller.selection.isCollapsed, isFalse);
+    final word = editor.controller.selection;
+    await gesture.moveTo(start + const Offset(93, 0));
+    await tester.pump();
+    final range = editor.controller.selection;
+    expect(range.start, word.start);
+    expect(range.end, greaterThan(word.end));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    final selected = range.textInside(editor.controller.document.toPlainText());
+    expect(selected.trim(), isNotEmpty);
+    final state = editor.config.editorKey!.currentState! as QuillRawEditorState;
+    state.copySelection(SelectionChangedCause.toolbar);
+    await tester.pumpAndSettle();
+    expect(clipboard(), selected);
+    expect(editor.scrollController.offset, 0);
+    await tester.dragFrom(start + const Offset(45, 222), const Offset(0,-135));
+    await tester.pumpAndSettle();
+    expect(editor.scrollController.offset, greaterThan(0));
+    expect(tester.takeException(), isNull);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+
   testWidgets('共有文書を読むときはタップするまでキーボードを開かない', (tester) async {
     await tester.pumpWidget(MaterialApp(
       localizationsDelegates: const [FlutterQuillLocalizations.delegate],

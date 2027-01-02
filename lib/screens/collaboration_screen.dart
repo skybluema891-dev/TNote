@@ -933,6 +933,10 @@ class CollaborationScreenState extends State<CollaborationScreen> with WidgetsBi
   Widget build(BuildContext context) {
     final s = _session;
     final mac = Platform.isMacOS || Platform.isIOS;
+    final typing = Platform.isIOS && MediaQuery.viewInsetsOf(context).bottom > 0;
+    // Leave room for several lines of text above the Japanese candidate bar.
+    final compact = typing &&
+        MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom < 480;
     return CallbackShortcuts(
       bindings: {
         SingleActivator(
@@ -968,6 +972,12 @@ class CollaborationScreenState extends State<CollaborationScreen> with WidgetsBi
             ),
             actions: [
               if (s != null) ...[
+                if (typing)
+                  IconButton(
+                    tooltip: 'キーボードを閉じる',
+                    icon: const Icon(Icons.keyboard_hide_outlined),
+                    onPressed: () => FocusScope.of(context).unfocus(),
+                  ),
                 IconButton(
                   tooltip: '検索',
                   icon: const Icon(Icons.search),
@@ -1066,7 +1076,7 @@ class CollaborationScreenState extends State<CollaborationScreen> with WidgetsBi
                   ),
                 ),
               if (s != null) ...[
-                if (!_smallKeyboard(context)) _strip(true),
+                if (!compact && !_smallKeyboard(context)) _strip(true),
                 Expanded(
                   child: _model == null
                       ? const Center(child: Text('タイトルまたはタブを追加してください。'))
