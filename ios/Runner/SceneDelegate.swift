@@ -214,13 +214,10 @@ private enum NoteBridge {
     // body, redirects, shared cache or recursive certificate refresh.
     let probe = URLSession(configuration: configuration(cfg), delegate: Pin(digest), delegateQueue: nil)
     defer { probe.invalidateAndCancel() }
-    let (bytes, response) = try await probe.bytes(from: url)
-    guard (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
-    var body = Data()
-    for try await byte in bytes {
-      guard body.count < 4096 else { return false }
-      body.append(byte)
-    }
+    // Use the same URLSession delegate path as the signed request.
+    let (body, response) = try await probe.data(for: URLRequest(url: url))
+    guard (response as? HTTPURLResponse)?.statusCode == 200,
+          body.count <= 4096 else { return false }
     let identity = try JSONDecoder().decode(HostIdentity.self, from: body)
     guard try identity.verifies(cfg, challenge: nonce, digest: digest),
           let current = try read(id),
@@ -231,29 +228,36 @@ private enum NoteBridge {
 
   private final class Pin: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     let digest: String
-    let grant: (String, Session)?
-    init(_ value: String, grant: (String, Session)? = nil) {
-      digest = value
-      self.grant = grant
+    private let lock = NSLock()
+    private var replacement: String?
+    var candidate: String? {
+      lock.lock()
+      defer { lock.unlock() }
+      return replacement
     }
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
-      -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+    init(_ value: String) { digest = value }
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
       guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
             let trust = challenge.protectionSpace.serverTrust,
             let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else {
-        return (.cancelAuthenticationChallenge, nil)
+        completionHandler(.cancelAuthenticationChallenge, nil)
+        return
       }
-      let candidate = NoteBridge.hash(SecCertificateCopyData(leaf) as Data)
-      if candidate != digest {
-        guard #available(iOS 18.0, *), let (id, cfg) = grant,
-              let start = SecCertificateCopyNotValidBeforeDate(leaf) as Date?,
-              let end = SecCertificateCopyNotValidAfterDate(leaf) as Date?,
-              start <= Date(), end > Date(),
-              (try? await NoteBridge.confirm(cfg, id: id, digest: candidate)) == true else {
-          return (.cancelAuthenticationChallenge, nil)
+      let hash = NoteBridge.hash(SecCertificateCopyData(leaf) as Data)
+      if hash != digest {
+        if #available(iOS 18.0, *),
+           let start = SecCertificateCopyNotValidBeforeDate(leaf) as Date?,
+           let end = SecCertificateCopyNotValidAfterDate(leaf) as Date?,
+           start <= Date(), end > Date() {
+          lock.lock()
+          replacement = hash
+          lock.unlock()
         }
+        completionHandler(.cancelAuthenticationChallenge, nil)
+        return
       }
-      return (.useCredential, URLCredential(trust: trust))
+      completionHandler(.useCredential, URLCredential(trust: trust))
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,
                     willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,
@@ -272,7 +276,12 @@ private enum NoteBridge {
     config.timeoutIntervalForResource=25
     return config
   }
-  private static var pooled: (Data,URLSession)?
+  @MainActor private static var pooled: (data: Data, client: URLSession, pin: Pin)?
+  @MainActor private static func connect(_ cfg: Session, _ data: Data, _ digest: String) {
+    pooled?.client.invalidateAndCancel()
+    let pin = Pin(digest)
+    pooled = (data, URLSession(configuration: configuration(cfg), delegate: pin, delegateQueue: nil), pin)
+  }
   @MainActor static func post(_ id:String,_ bytes:Data) async throws -> Data {
     guard let data=try read(id),let keyData=try read("key-"+id) else { throw Failure.unregistered }
     let cfg=try JSONDecoder().decode(Session.self,from:data)
@@ -282,11 +291,8 @@ private enum NoteBridge {
     guard cfg.until>now,let url=URL(string:cfg.endpoint+path),url.scheme=="https",
           url.path==path,url.user==nil,url.password==nil,url.query==nil,url.fragment==nil,
           cfg.key==key.publicKey.rawRepresentation.base64EncodedString() else { throw Failure.expired }
-    if pooled?.0 != data {
-      pooled?.1.invalidateAndCancel()
-      pooled = (data, URLSession(configuration: configuration(cfg),
-        delegate: Pin(cfg.pin, grant: (id, cfg)), delegateQueue: nil))
-    }
+    if pooled?.data != data { connect(cfg, data, cfg.pin) }
+    guard let active = pooled else { throw Failure.network }
     var nonceBytes=[UInt8](repeating:0,count:24)
     guard SecRandomCopyBytes(kSecRandomDefault,24,&nonceBytes)==errSecSuccess else { throw Failure.locked }
     let nonce=Data(nonceBytes).base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_")
@@ -306,7 +312,20 @@ private enum NoteBridge {
       "x-ma-signature":try key.signature(for:message).base64EncodedString(),
       "x-ma-body":digest,"x-ma-note":cfg.scope,"x-ma-note-key":cfg.key,
       "x-ma-note-proof":cfg.proof,"x-ma-note-until":String(cfg.until)]
-    let (body,response)=try await pooled!.1.data(for:request)
+    let (body, response): (Data, URLResponse)
+    do {
+      (body, response) = try await active.client.data(for: request)
+    } catch {
+      // End the rejected handshake first. URLSession can serialize requests
+      // to the same origin while its trust callback is outstanding.
+      if let candidate = active.pin.candidate, pooled?.client === active.client,
+         try await confirm(cfg, id: id, digest: candidate),
+         pooled?.client === active.client {
+        connect(cfg, data, candidate)
+      }
+      // DriveSync will retry from the journal with a new nonce and signature.
+      throw Failure.network
+    }
     let code=(response as? HTTPURLResponse)?.statusCode
     if code==403 || code==401 { throw Failure.denied }
     guard code==200,body.count<=5600000,try read(id)==data else { throw Failure.network }
