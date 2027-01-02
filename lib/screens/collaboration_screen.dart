@@ -991,7 +991,10 @@ class CollaborationScreenState extends State<CollaborationScreen> {
                         const SizedBox(width: 6), const Icon(Icons.cloud_sync_outlined, size: 18),
                         const SizedBox(width: 6),
                         Expanded(child: Text(text,maxLines: 2,style: const TextStyle(fontSize:12))),
-                        IconButton(tooltip:'MA Driveを開く',visualDensity:VisualDensity.compact,
+                        if (_drive!.needsConnection)
+                          TextButton(onPressed:()=>_run(_drive!.doc.reconnect),
+                            child:const Text('再接続'))
+                        else IconButton(tooltip:'MA Driveを開く',visualDensity:VisualDensity.compact,
                           onPressed:()=>_run(DriveDocument.choose),icon:const Icon(Icons.open_in_new,size:18)),
                       ])),
                   )

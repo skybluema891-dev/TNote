@@ -58,6 +58,16 @@ def main():
         def run(*cmd):
             subprocess.run([*cmd], cwd=ROOT, env=env, check=True)
 
+        if action in {"inspect", "install"}:
+            from ios_personal import check_personal
+            if not args or not re.fullmatch(re.escape(APP) + r"-\d+\.\d+\.\d+-\d+-ios-release-testing(?:-r\d+)?", args[0]):
+                raise SystemExit("完成アプリ内の登録端末用フォルダ名を指定してください")
+            tag, *models = args
+            ipa = Path(env["COMMON_APP_RELEASE"]) / tag / (tag + ".ipa")
+            version, number, *_ = tag.removeprefix(APP + "-").split("-")
+            check_package(ipa, version, number)
+            check_personal(ipa, BUNDLE, env.get("APPLE_TEAM_ID", ""), models, action == "install")
+            return
         run("flutter", "pub", "get")
         if action == "test":
             run(sys.executable, "-B", "scripts/test_ios_workflow.py")
@@ -79,6 +89,11 @@ def main():
         if method not in {"release-testing", "app-store-connect"}:
             raise SystemExit("iOSの配布方式が不正です")
         tag = f"{APP}-{version}-{number}-ios-{method}"
+        revision = env.get("IOS_RESIGN_REVISION", "")
+        if revision:
+            if method != "release-testing" or not re.fullmatch(r"[1-9][0-9]*", revision):
+                raise SystemExit("再署名用の出力番号が不正です")
+            tag += "-r" + revision
         dest = Path(env["COMMON_APP_RELEASE"]) / tag
         if dest.exists():
             raise SystemExit("同一版が存在します。上書きしません")

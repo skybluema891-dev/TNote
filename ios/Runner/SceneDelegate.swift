@@ -67,6 +67,18 @@ class SceneDelegate: FlutterSceneDelegate {
       case "driveRoot": result(NoteBridge.root?.path)
       case "driveOpen":
         UIApplication.shared.open(URL(string:"ma-drive-tnote://open")!,options:[:]) { result($0) }
+      case "driveRequest":
+        guard let action=call.arguments as? String,
+              action.range(of:"^(resume|create)/[a-f0-9]{64}$",options:.regularExpression) != nil,
+              let root=NoteBridge.root else { result(false); return }
+        // Only a one-time selector leaves the shared container.
+        let ticket=UUID().uuidString.lowercased()
+        do {
+          try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+          try Data(action.utf8).write(to:root.appendingPathComponent("request-"+ticket),
+                                     options:[.atomic,.completeFileProtection])
+        } catch { result(false); return }
+        UIApplication.shared.open(URL(string:"ma-drive-tnote://request/"+ticket)!,options:[:]) { result($0) }
       case "drivePost":
         guard let args=call.arguments as? [String:Any],let id=args["id"] as? String,
               id.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil,
@@ -76,6 +88,9 @@ class SceneDelegate: FlutterSceneDelegate {
         Task { @MainActor in
           do { result(FlutterStandardTypedData(bytes:try await NoteBridge.post(id,body.data))) }
           catch NoteBridge.Failure.expired { result(FlutterError(code:"renew",message:nil,details:nil)) }
+          catch NoteBridge.Failure.denied { result(FlutterError(code:"denied",message:nil,details:nil)) }
+          catch NoteBridge.Failure.unregistered { result(FlutterError(code:"unregistered",message:nil,details:nil)) }
+          catch NoteBridge.Failure.locked { result(FlutterError(code:"locked",message:nil,details:nil)) }
           catch { result(FlutterError(code:"offline",message:nil,details:nil)) }
         }
       case "documentsReady":
@@ -161,7 +176,7 @@ private enum NoteBridge {
     guard status == errSecSuccess, let data = result as? Data else { throw Failure.locked }
     return data
   }
-  enum Failure: Error { case locked, expired, network }
+  enum Failure: Error { case locked, expired, network, denied, unregistered }
   struct Session: Decodable {
     let scope,endpoint,pin,authority,device,token,key,proof: String
     let until: Int64
@@ -192,7 +207,7 @@ private enum NoteBridge {
   }
   private static var pooled: (Data,URLSession)?
   @MainActor static func post(_ id:String,_ bytes:Data) async throws -> Data {
-    guard let data=try read(id),let keyData=try read("key-"+id) else { throw Failure.expired }
+    guard let data=try read(id),let keyData=try read("key-"+id) else { throw Failure.unregistered }
     let cfg=try JSONDecoder().decode(Session.self,from:data)
     let key=try Curve25519.Signing.PrivateKey(rawRepresentation:keyData)
     let now=Int64(Date().timeIntervalSince1970*1000)
@@ -235,7 +250,7 @@ private enum NoteBridge {
       "x-ma-note-proof":cfg.proof,"x-ma-note-until":String(cfg.until)]
     let (body,response)=try await pooled!.1.data(for:request)
     let code=(response as? HTTPURLResponse)?.statusCode
-    if code==403 || code==401 { throw Failure.expired }
+    if code==403 || code==401 { throw Failure.denied }
     guard code==200,body.count<=5600000,try read(id)==data else { throw Failure.network }
     return body
   }

@@ -27,6 +27,19 @@ class DriveDocument {
     }
   }
 
+  static Future<void> request(String action, String id) async {
+    if (!_id.hasMatch(id) ||
+        !const {'resume', 'create'}.contains(action) ||
+        await channel.invokeMethod<bool>('driveRequest', '$action/$id') !=
+            true) {
+      throw const FormatException(
+        '端末内の内容は保持しています。MA Driveのインストールとバージョンを確認してください。',
+      );
+    }
+  }
+
+  Future<void> reconnect() => request('resume', id);
+
   static Future<DriveDocument> resolve(String url, {Directory? root}) async {
     const error = FormatException('MA Driveから文書を選び直してください。');
     if (!url.startsWith(prefix)) throw error;
@@ -114,7 +127,26 @@ class DriveSync with WidgetsBindingObserver {
     status.dispose();
   }
 
-  void markPending() => _report('端末に保存済み・MA Driveに同期待ち');
+  bool needsConnection = false;
+  void markPending() {
+    if (!needsConnection) _report('端末に保存済み・MA Driveに同期待ち');
+  }
+
+  static String failureMessage(String code) => switch (code) {
+    'renew' => '文書の有効期限が切れました。再接続で権限を更新',
+    'denied' => 'アクセス拒否。MA Driveで登録・権限を確認',
+    'unregistered' => '文書の許可がありません。MA Driveで登録を確認',
+    'locked' => '端末のロック解除後に再接続',
+    _ => '未接続・自動再試行中',
+  };
+
+  static String progress(String action, int bytes, int total, int elapsedMs) {
+    final ratio = 100 * bytes ~/ total;
+    final base = '$action $ratio% ・ $bytes / $total B';
+    if (elapsedMs < 300 || bytes == 0 || bytes >= total) return base;
+    final rate = (1000 * bytes / elapsedMs);
+    return '$base ・ ${rate.round()} B/s ・ 残り約${((total - bytes) / rate).ceil()}秒';
+  }
 
   void _report(String text) {
     if (!_stopped) status.value = text;
@@ -128,11 +160,8 @@ class DriveSync with WidgetsBindingObserver {
       if (_active) await exchange();
     } on PlatformException catch (e) {
       delay = 2300;
-      _report(
-        e.code == 'renew'
-            ? '端末に保存済み・MA Driveで文書を開き直してください'
-            : '端末に保存済み・MA Driveの再接続待ち',
-      );
+      needsConnection = true;
+      _report('端末に保存済み・${failureMessage(e.code)}');
     } catch (_) {
       delay = 2300;
       _report('MA Driveの同期を再試行中・端末に保持');
@@ -151,9 +180,11 @@ class DriveSync with WidgetsBindingObserver {
 
   Future<void> exchange() async {
     if (!_active) return;
+    final revision = session.localRevision;
     await session.sync();
     while (_active) {
       final page = await _call({'action': 'list', 'cursor': _cursor});
+      needsConnection = false;
       final next = page['cursor'] as int;
       final entries = page['blocks'] as List;
       if (next < _cursor ||
@@ -174,11 +205,17 @@ class DriveSync with WidgetsBindingObserver {
         // A seed can be encrypted with different nonces on two devices.
         if (!await file.exists()) {
           final stage = File('${file.path}.drive-part');
+          final clock = Stopwatch()..start();
           final out = await stage.open(mode: FileMode.write);
           try {
             for (int offset = 0; offset < size; offset += chunk) {
               _report(
-                'MA Drive 受信中 $done / ${entries.length} ・ $offset / $size B',
+                progress(
+                  '受信 $done / ${entries.length}',
+                  offset,
+                  size,
+                  clock.elapsedMilliseconds,
+                ),
               );
               final data = await _call({
                 'action': 'read',
@@ -215,7 +252,6 @@ class DriveSync with WidgetsBindingObserver {
       if (page['more'] != true) break;
     }
     if (!_active) return;
-    final revision = session.localRevision;
     await for (final item in session.directory.list(followLinks: false)) {
       if (!_active) return;
       final name = p.basename(item.path);
@@ -227,10 +263,11 @@ class DriveSync with WidgetsBindingObserver {
       }
       final hash = (await sha256.bind(item.openRead()).first).toString();
       final size = await item.length();
+      final clock = Stopwatch()..start();
       final input = await item.open();
       try {
         for (int offset = 0; offset < size; offset += chunk) {
-          _report('MA Drive 送信中 ・ $offset / $size B');
+          _report(progress('送信', offset, size, clock.elapsedMilliseconds));
           final data = await _call({
             'action': 'write',
             'name': name,

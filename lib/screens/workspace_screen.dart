@@ -13,6 +13,7 @@ import '../models/document.dart';
 import '../models/editor_position.dart';
 import '../services/document_controller.dart';
 import '../services/drive_document.dart';
+import '../services/drive_share.dart';
 import '../services/app_storage.dart';
 import '../services/file_service.dart';
 import '../services/export_service.dart';
@@ -209,7 +210,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         final last = await appPreferences().getString('drive.current');
         if (last != null &&
             await DriveDocument.channel.invokeMethod<bool>('hasPendingDocuments') == false &&
-            mounted && _controller.workspaceDocuments.isEmpty) {
+            mounted) {
           await _openPath(last);
         }
       } else if (resume != null) {
@@ -374,6 +375,35 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     }));
   }
 
+  Future<void> _shareToDrive() async {
+    final doc = _controller.current;
+    if (doc == null || doc.isPlainText || doc.readOnly) return;
+    final name = await showDialog<String>(context: context, builder: (context) {
+      var value = doc.name;
+      return AlertDialog(
+        title: const Text('MA Driveで共有を開始'),
+        content: SingleChildScrollView(child: TextFormField(initialValue: value,
+          decoration: const InputDecoration(labelText:'ファイル名',helperText:'現在の全タイトルを共有します。元のメモは端末に残ります。',helperMaxLines:3),
+          onChanged: (s) => value = s)),
+        actions: [
+          TextButton(onPressed:()=>Navigator.pop(context),child:const Text('キャンセル')),
+          FilledButton(onPressed:()=>Navigator.pop(context,value),child:const Text('保存先を選ぶ')),
+        ]);
+    });
+    if(name==null || !mounted) return;
+    await _controller.flushAll();
+    if(!mounted) return;
+    final notice = ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content:Text('共有用の文書を端末に保存中…'),duration:Duration(minutes:1)));
+    try {
+      final id=await DriveShare.stage(documents:_controller.workspaceDocuments,
+        active:doc.id,name:name,support:_controller.recovery.directory.parent);
+      await DriveDocument.request('create',id);
+    } finally {
+      notice.close();
+    }
+  }
+
   Future<void> _openPath(String path) async {
     final drive = Platform.isIOS && path.startsWith(DriveDocument.prefix);
     if (drive && path == _openedCollaborationPath) return;
@@ -385,7 +415,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       try {
         final doc = await DriveDocument.resolve(path);
         if (!mounted) return;
-        if (_controller.workspaceDocuments.isNotEmpty && !await _closeWorkspace()) return;
+        // The local workspace and its recovery data stay under the shared route.
+        await _controller.flushAll();
         final room = await AutomaticCollaboration.prepare(
           source: doc.source, support: _controller.recovery.directory.parent,
           stableScope: doc.id,
@@ -1358,6 +1389,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 onSelected: (value) => _run(() async {
                   if (value == 'helpIOS') await _showGuide();
                   if (value == 'drive') await DriveDocument.choose();
+                  if (value == 'driveShare') await _shareToDrive();
                   if (value == 'collaborate') {
                     final path = state.workspacePath;
                     if (doc != null && !doc.isPlainText) {
@@ -1423,6 +1455,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     PopupMenuItem(value:'collaborate',enabled:!state.workspaceReadOnly,child:const Text('共同編集')),
                   if (Platform.isIOS)
                     const PopupMenuItem(value: 'drive', child: Text('MA Driveで文書を選ぶ')),
+                  if (Platform.isIOS && doc != null && !doc.isPlainText && !doc.readOnly)
+                    const PopupMenuItem(value: 'driveShare', child: Text('MA Driveで共有を開始')),
                   if (Platform.isIOS)
                     const PopupMenuItem(value: 'helpIOS', child: Text('取扱説明')),
                   const PopupMenuItem(value: 'open', child: Text('ファイルを開く')),
