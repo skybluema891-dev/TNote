@@ -3,6 +3,7 @@ import UIKit
 
 import CryptoKit
 import Security
+import Network
 
 class SceneDelegate: FlutterSceneDelegate {
   private let appGroup = "group.com.tnote.app"
@@ -203,6 +204,124 @@ private enum NoteBridge {
     }
   }
 
+  // A document delegate is the only credential used on this connection.
+  // The Host uses a private, rotating certificate on its Tailscale address.
+  static func vpnHost(_ cfg: Session) -> String? {
+    guard cfg.cellular, cfg.maxCellularBytes > 0, let url=URL(string:cfg.endpoint),
+          url.scheme=="https", url.port==45841, url.path.isEmpty, url.query==nil,
+          url.fragment==nil, url.user==nil, url.password==nil, let host=url.host else { return nil }
+    let literal=host.trimmingCharacters(in:CharacterSet(charactersIn:"[]"))
+    if let addr=IPv4Address(literal) {
+      return addr.rawValue[0]==100 && (64...127).contains(addr.rawValue[1]) ? literal : nil
+    }
+    if let addr=IPv6Address(literal), !literal.contains("%"),
+       addr.rawValue.starts(with:[0xfd,0x7a,0x11,0x5c,0xa1,0xe0]) { return literal }
+    return nil
+  }
+
+  // HTTP/1.0 with Connection: close avoids ambiguous framing and redirects.
+  // This path accepts only the Host's small, non-compressed responses.
+  static func response(_ data:Data, limit:Int) throws -> (Data,Int) {
+    guard let range=data.range(of:Data("\r\n\r\n".utf8)), range.lowerBound<=16384,
+          let head=String(data:data[..<range.lowerBound],encoding:.utf8) else { throw Failure.network }
+    let lines=head.components(separatedBy:"\r\n")
+    let status=lines[0].split(separator:" ")
+    guard status.count>=2, ["HTTP/1.0","HTTP/1.1"].contains(String(status[0])),
+          let code=Int(status[1]) else { throw Failure.network }
+    let body=Data(data[range.upperBound...])
+    guard body.count<=limit else {throw Failure.network}
+    var length=false
+    for line in lines.dropFirst() {
+      let parts=line.split(separator:":",maxSplits:1,omittingEmptySubsequences:false)
+      guard parts.count==2 else {throw Failure.network}
+      let name=parts[0].trimmingCharacters(in:.whitespaces).lowercased()
+      if name=="content-encoding" || name=="transfer-encoding" {throw Failure.network}
+      if name=="content-length" {
+        guard !length, Int(parts[1].trimmingCharacters(in:.whitespaces))==body.count else {throw Failure.network}
+        length=true
+      }
+    }
+    return (body,code)
+  }
+
+  private final class Tunnel: @unchecked Sendable {
+    private let queue=DispatchQueue(label:"com.tnote.drive.request")
+    private let connection:NWConnection
+    private var received=Data()
+    private var completion:CheckedContinuation<Data,Error>?
+    private let limit:Int
+    init(host:String, pin:Pin, limit:Int, mobile:Bool) {
+      self.limit=limit
+      let options=NWProtocolTLS.Options()
+      let tls=options.securityProtocolOptions
+      sec_protocol_options_set_min_tls_protocol_version(tls,.TLSv12)
+      sec_protocol_options_set_verify_block(tls,{ _, trust, complete in
+        let peer=sec_trust_copy_ref(trust).takeRetainedValue()
+        guard let leaf=(SecTrustCopyCertificateChain(peer) as? [SecCertificate])?.first else {
+          complete(false);return
+        }
+        complete(pin.accepts(leaf))
+      },queue)
+      let params=NWParameters(tls:options,tcp:NWProtocolTCP.Options())
+      params.prohibitConstrainedPaths=true
+      params.prohibitExpensivePaths = !mobile
+      if !mobile {params.prohibitedInterfaceTypes=[.cellular]}
+      connection=NWConnection(host:NWEndpoint.Host(host),port:45841,using:params)
+    }
+    private func finish(_ result:Result<Data,Error>) {
+      guard let done=completion else {return}
+      completion=nil
+      connection.stateUpdateHandler=nil
+      connection.cancel()
+      done.resume(with:result)
+    }
+    private func receive() {
+      connection.receive(minimumIncompleteLength:1,maximumLength:65536) { [self] chunk,_,end,error in
+        if let error {finish(.failure(error));return}
+        if let chunk {received.append(chunk)}
+        if received.count>limit+16388 {finish(.failure(Failure.network));return}
+        if end { finish(.success(received)) }
+        else if completion != nil { receive() }
+      }
+    }
+    func send(_ data:Data) async throws -> Data {
+      try await withCheckedThrowingContinuation { done in
+        queue.async { [self] in
+          completion=done
+          connection.stateUpdateHandler={ [self] state in
+            switch state {
+            case .failed(let error), .waiting(let error): finish(.failure(error))
+            case .ready:
+              connection.stateUpdateHandler=nil
+              connection.send(content:data, completion:.contentProcessed { [self] error in
+                if let error {finish(.failure(error))} else {receive()}
+              })
+            default: break
+            }
+          }
+          queue.asyncAfter(deadline:.now()+12) { [weak self] in self?.finish(.failure(URLError(.timedOut))) }
+          connection.start(queue:queue)
+        }
+      }
+    }
+  }
+
+  private static func tunnel(_ cfg:Session, host:String, pin:Pin, path:String,
+      headers:[String:String]=[:], body:Data?=nil, mobile:Bool) async throws -> (Data,Int) {
+    let authority=host.contains(":") ? "[\(host)]" : host
+    var head="\(body == nil ? "GET" : "POST") \(path) HTTP/1.0\r\nHost: \(authority):45841\r\nConnection: close\r\n"
+    for (name,value) in headers {
+      guard !value.contains("\r"), !value.contains("\n") else {throw Failure.network}
+      head+="\(name): \(value)\r\n"
+    }
+    if let body {head+="Content-Length: \(body.count)\r\n"}
+    var packet=Data((head+"\r\n").utf8)
+    if let body {packet.append(body)}
+    let limit=body == nil ? 4096 : 5600000
+    let wire=Tunnel(host:host,pin:pin,limit:limit,mobile:mobile)
+    return try response(try await wire.send(packet),limit:limit)
+  }
+
   private static func confirm(_ cfg: Session, id: String, digest: String) async throws -> Bool {
     var random = [UInt8](repeating: 0, count: 24)
     guard cfg.hostKey != nil, cfg.hostId != nil,
@@ -212,12 +331,20 @@ private enum NoteBridge {
     guard let url = URL(string: cfg.endpoint + "/tls-identity?challenge=" + nonce) else { return false }
     // The probe is pinned to exactly the candidate leaf, with no credentials,
     // body, redirects, shared cache or recursive certificate refresh.
-    let probe = URLSession(configuration: configuration(cfg), delegate: Pin(digest), delegateQueue: nil)
-    defer { probe.invalidateAndCancel() }
-    // Use the same URLSession delegate path as the signed request.
-    let (body, response) = try await probe.data(for: URLRequest(url: url))
-    guard (response as? HTTPURLResponse)?.statusCode == 200,
-          body.count <= 4096 else { return false }
+    let body:Data
+    if let host=vpnHost(cfg) {
+      let (reply,status)=try await tunnel(cfg,host:host,pin:Pin(digest),
+        path:"/tls-identity?challenge="+nonce,mobile:cfg.maxCellularBytes>4096)
+      guard status==200 else {return false}
+      body=reply
+    } else {
+      let probe = URLSession(configuration: configuration(cfg), delegate: Pin(digest), delegateQueue: nil)
+      defer { probe.invalidateAndCancel() }
+      let (reply, response) = try await probe.data(for: URLRequest(url: url))
+      guard (response as? HTTPURLResponse)?.statusCode == 200,
+            reply.count <= 4096 else { return false }
+      body=reply
+    }
     let identity = try JSONDecoder().decode(HostIdentity.self, from: body)
     guard try identity.verifies(cfg, challenge: nonce, digest: digest),
           let current = try read(id),
@@ -244,6 +371,10 @@ private enum NoteBridge {
         completionHandler(.cancelAuthenticationChallenge, nil)
         return
       }
+      guard accepts(leaf) else { completionHandler(.cancelAuthenticationChallenge,nil);return }
+      completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+    func accepts(_ leaf:SecCertificate) -> Bool {
       let hash = NoteBridge.hash(SecCertificateCopyData(leaf) as Data)
       if hash != digest {
         if #available(iOS 18.0, *),
@@ -254,10 +385,9 @@ private enum NoteBridge {
           replacement = hash
           lock.unlock()
         }
-        completionHandler(.cancelAuthenticationChallenge, nil)
-        return
+        return false
       }
-      completionHandler(.useCredential, URLCredential(trust: trust))
+      return true
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,
                     willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,
@@ -321,9 +451,19 @@ private enum NoteBridge {
       "x-ma-signature":try key.signature(for:message).base64EncodedString(),
       "x-ma-body":digest,"x-ma-note":cfg.scope,"x-ma-note-key":cfg.key,
       "x-ma-note-proof":cfg.proof,"x-ma-note-until":String(cfg.until)]
-    let (body, response): (Data, URLResponse)
+    let body:Data
+    let code:Int?
     do {
-      (body, response) = try await active.client.data(for: request)
+      if let host=vpnHost(cfg) {
+        let reply=try await tunnel(cfg,host:host,pin:active.pin,path:path,
+          headers:request.allHTTPHeaderFields ?? [:],body:bytes,mobile:request.allowsCellularAccess)
+        body=reply.0
+        code=reply.1
+      } else {
+        let (reply,response)=try await active.client.data(for: request)
+        body=reply
+        code=(response as? HTTPURLResponse)?.statusCode
+      }
     } catch {
       outcome("transport", (error as NSError).code, cfg)
       // End the rejected handshake first. URLSession can serialize requests
@@ -337,7 +477,6 @@ private enum NoteBridge {
       // DriveSync will retry from the journal with a new nonce and signature.
       throw Failure.network
     }
-    let code=(response as? HTTPURLResponse)?.statusCode
     outcome("response", code ?? 0, cfg)
     if code==403 || code==401 { throw Failure.denied }
     guard code==200,body.count<=5600000,try read(id)==data else { throw Failure.network }
