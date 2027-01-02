@@ -397,6 +397,7 @@ class NoteEditorState extends State<NoteEditor>
     super.didUpdateWidget(oldWidget);
     _controller.readOnly = widget.readOnly;
     if (!widget.active) {
+      _forgetTap();
       _passiveSelection = null;
       _readingAnchor = null;
       _stopDrag();
@@ -456,6 +457,7 @@ class NoteEditorState extends State<NoteEditor>
 
   @override
   void dispose() {
+    _forgetTap();
     FocusManager.instance.removeEarlyKeyEventHandler(
       _copyAfterWindowActivation,
     );
@@ -520,6 +522,63 @@ class NoteEditorState extends State<NoteEditor>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) _stopDrag();
+  }
+
+  // Quill calls onTapUp only for a single tap, then selects a word on
+  // the second down. At an upstream boundary it can leave just a caret.
+  Offset? _singleTap;
+  Timer? _tapTimeout;
+
+  void _forgetTap() {
+    _tapTimeout?.cancel();
+    _tapTimeout = null;
+    _singleTap = null;
+  }
+
+  bool _rememberTap(TapUpDetails details, TextPosition Function(Offset) _) {
+    _forgetTap();
+    if (details.kind == PointerDeviceKind.touch && !_composing) {
+      _singleTap = details.globalPosition;
+      _tapTimeout = Timer(kDoubleTapTimeout, _forgetTap);
+    }
+    return false;
+  }
+
+  bool _checkSecondTap(TapDownDetails details, TextPosition Function(Offset) hitTest) {
+    final first = _singleTap;
+    final point = details.globalPosition;
+    _forgetTap();
+    if (first == null || details.kind != PointerDeviceKind.touch ||
+        (point - first).distance > kDoubleTapSlop || _composing) {
+      return false;
+    }
+    final hit = hitTest(point);
+    final renderer = _editorKey.currentState?.renderEditor;
+    if (renderer == null || !renderer.attached) return false;
+    final word = renderer.getWordBoundary(hit);
+    if (!word.isValid || word.isCollapsed || word.end != hit.offset ||
+        word.end >= _controller.document.length ||
+        word.textInside(_controller.document.toPlainText()).trim().isEmpty) {
+      return false;
+    }
+    // Leave taps in the empty margin alone.
+    if (hitTest(point - Offset(widget.fontSize / 2, 0)).offset == hit.offset &&
+        hitTest(point + Offset(widget.fontSize / 2, 0)).offset == hit.offset) {
+      return false;
+    }
+    final document = _controller.document;
+    scheduleMicrotask(() {
+      if (!mounted || !widget.active || !renderer.attached || _composing ||
+          _controller.document != document || !_controller.selection.isCollapsed ||
+          _controller.selection.extentOffset != hit.offset) {
+        return;
+      }
+      renderer.onSelectionChanged(
+        TextSelection(baseOffset: word.start, extentOffset: word.end),
+        SelectionChangedCause.doubleTap,
+      );
+    });
+    return false;
   }
 
   // The iOS default only moves a caret, even when the menu offers Copy.
@@ -1000,6 +1059,10 @@ class NoteEditorState extends State<NoteEditor>
               scrollController: _scrollController,
               config: QuillEditorConfig(
                 editorKey: _editorKey,
+                onTapDown: defaultTargetPlatform == TargetPlatform.iOS
+                    ? _checkSecondTap : null,
+                onTapUp: defaultTargetPlatform == TargetPlatform.iOS
+                    ? _rememberTap : null,
                 onSingleLongTapStart: defaultTargetPlatform == TargetPlatform.iOS
                     ? (details, _) => _selectTouchWords(details.globalPosition, start: true)
                     : null,
