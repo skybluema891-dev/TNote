@@ -36,6 +36,7 @@ Future<void> main(List<String> args) async {
     await recents.load(limit: settings.recentLimit);
     final controller = DocumentController(
       store: DocumentStore(),
+      restoreLocalDrafts: Platform.isIOS,
       recovery: RecoveryStore(Directory('${support.path}/recovery')),
       backups: BackupService(Directory('${support.path}/backups')),
       locks: FileLockService(Directory('${support.path}/locks')),

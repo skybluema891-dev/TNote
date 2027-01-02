@@ -1,11 +1,12 @@
 {
   "schema": 1,
   "test": {
-    "command": ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/windows-workflow.ps1", "test"],
-    "owned_tree": true
+    "command": ["{python}", "-B", "scripts/ios_workflow.py", "test"]
+  },
+  "candidate": {
+    "command": ["{python}", "-B", "scripts/ios_workflow.py", "build", "{version}"]
   },
   "build": {
-    "command": ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/windows-workflow.ps1", "build", "{version}"],
-    "owned_tree": true
+    "command": ["{python}", "-B", "scripts/ios_workflow.py", "build", "{version}"]
   }
 }
