@@ -56,7 +56,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   final ScrollController _documentScrollController = ScrollController();
   final ScrollController _tabScrollController = ScrollController();
   final Map<String, GlobalKey<NoteEditorState>> _editorKeys = {};
-  final _collaboration = GlobalKey<CollaborationScreenState>();
+  var _collaboration = GlobalKey<CollaborationScreenState>();
   String? _restoredEditor;
   EditorPosition? _restoredPosition;
   Timer? _updateTimer;
@@ -352,11 +352,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     ),
   );
 
-  void _showCollaboration({String? source, Map<String,dynamic>? link, String? openedPath}) {
+  void _showCollaboration({String? source, Map<String,dynamic>? link, String? openedPath, bool replaceDrive = false}) {
     _openedCollaborationPath = openedPath;
-    unawaited(Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
+    final key = _collaboration = GlobalKey<CollaborationScreenState>();
+    final route = MaterialPageRoute<void>(builder: (_) =>
       AnimatedBuilder(animation: _controller.settings, builder: (_, _) => CollaborationScreen(
-        key: _collaboration,
+        key: key,
         support: _controller.recovery.directory.parent,
         fontSize: _controller.settings.defaultFontSize,
         legacyPath: source,
@@ -366,7 +367,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         onOpened: (name) {
           if (widget.desktop) unawaited(windowManager.setTitle('$name — TNote ${widget.version}'));
         },
-      )))).whenComplete(() {
+      )));
+    final navigator = Navigator.of(context);
+    final closed = replaceDrive
+        ? navigator.pushReplacement<void, void>(route)
+        : navigator.push<void>(route);
+    unawaited(closed.whenComplete(() {
+      if (!identical(key, _collaboration)) return;
       if (openedPath?.startsWith(DriveDocument.prefix) == true) {
         unawaited(appPreferences().remove('drive.current'));
       }
@@ -418,7 +425,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       }
       return;
     }
-    if (_collaboration.currentState != null || _openedCollaborationPath != null) {
+    final previous = _collaboration.currentState;
+    final switching = drive && previous != null &&
+        _openedCollaborationPath?.startsWith(DriveDocument.prefix) == true;
+    if (switching && !previous.canSwitchDrive) {
+      await _message('現在の文書は開いたままです。入力を確定し、同期済みになってからもう一度お試しください。');
+      return;
+    }
+    if (!switching && (previous != null || _openedCollaborationPath != null)) {
       await _message('現在の共同メモを閉じてから開いてください。');
       return;
     }
@@ -433,8 +447,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           stableScope: doc.id,
         );
         if (room.room != doc.room) throw const FormatException('共同編集の情報が一致しません。');
-        if (!mounted || _openedCollaborationPath != null) return;
-        _showCollaboration(openedPath: path, link: {
+        if (!mounted || previous != _collaboration.currentState) return;
+        if (switching) {
+          if (!await previous.prepareDriveSwitch()) {
+            if (mounted) await _message('編集中の文書を保持しました。同期後に再度お試しください。');
+            return;
+          }
+          if (!mounted || previous != _collaboration.currentState) return;
+        } else if (_openedCollaborationPath != null) {
+          return;
+        }
+        _showCollaboration(openedPath: path, replaceDrive: switching, link: {
           ...room.link, 'autoSourcePath': doc.source.path, 'driveDocument': doc,
           'driveReceived':received,
         });

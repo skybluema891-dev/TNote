@@ -93,6 +93,16 @@ class CollaborationScreenState extends State<CollaborationScreen> with WidgetsBi
     if (state!=AppLifecycleState.resumed) unawaited(_rememberPosition());
   }
 
+  bool get canSwitchDrive =>
+      mounted && safeToClose && _drive?.canSwitchDocument == true &&
+      ModalRoute.of(context)?.isCurrent == true;
+
+  Future<bool> prepareDriveSwitch() async {
+    if (!canSwitchDrive) return false;
+    await _rememberPosition();
+    return canSwitchDrive;
+  }
+
   Future<void> _reconnect() async {
     if(_editor.currentState?.inputInProgress==true) {
       throw StateError('変換を確定してから再接続してください。');

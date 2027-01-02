@@ -212,6 +212,13 @@ class DriveSync with WidgetsBindingObserver {
   static final _op = RegExp(r'^[0-9a-f]{64}\.op$');
   static const chunk = 4194304;
   int _cursor = 0;
+  int? _confirmedRevision;
+
+  /// Switching away stops this document's foreground transport. Only allow
+  /// it after the Host has acknowledged this exact revision.
+  bool get canSwitchDocument =>
+      !_stopped && !session.paused && !session.publicationPending &&
+      _confirmedRevision == session.localRevision;
   Timer? _next;
   bool _busy = false, _stopped = false, _foreground = true;
   bool get _active =>
@@ -448,6 +455,7 @@ class DriveSync with WidgetsBindingObserver {
     } else if (!session.exchangeVerified) {
       _report(session.status);
     } else {
+      _confirmedRevision = revision;
       if (_until != null && renewalDue(_until!, DateTime.now())) {
         needsConnection = true;
         _report('同期済み・権限の期限が近づいています。再接続で更新');

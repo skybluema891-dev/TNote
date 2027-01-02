@@ -248,6 +248,7 @@ void main() {
     final paused = links[5]!;
     sessions[5]!.paused = true;
     paused.pauseChanged();
+    expect(paused.canSwitchDocument, isFalse);
     paused.markPending();
     await paused.exchange();
     expect(paused.status.value, contains('一時停止中'));
@@ -269,6 +270,7 @@ void main() {
       });
     }
     await expectLater(links[5]!.exchange(), throwsA(isA<SocketException>()));
+    expect(links[5]!.canSwitchDocument, isFalse);
     await sessions[5]!.shutdown();
     await open(5);
     expect(sessions[5]!.replica.body(tab).toString(), contains('端末5'));
@@ -302,7 +304,9 @@ void main() {
     editBeforeAck = true;
     await links[3]!.exchange();
     expect(links[3]!.status.value, contains('同期待ち'));
+    expect(links[3]!.canSwitchDocument, isFalse);
     await links[3]!.exchange();
+    expect(links[3]!.canSwitchDocument, isTrue);
     expect(links[3]!.status.value, contains('同期済み'));
     await Future.wait(links.values.map((e) => e.exchange()));
     for (final s in sessions.values) {
