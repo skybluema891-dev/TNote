@@ -86,6 +86,24 @@ class AutomaticCollaboration {
       displayName: displayName,
       cacheScope: directoryId,
     );
+    // MA Drive supplied an existing association. Its authenticated exchange,
+    // including the genesis operation, is read once by the editor. Opening the
+    // database twice replays every edit twice and can seed a missing history.
+    if (stableScope != null && record != null) {
+      await _ensureNoLegacyWriter(canonical);
+      if (await store.currentFingerprint(canonical.path) != fingerprint) {
+        throw _changed;
+      }
+      await _bind(binding, room);
+      await _rememberOffline(cache, source, canonical, {
+        'format': _format,
+        'source_sha256': fingerprint,
+        'namespace': namespace,
+        'room': room,
+        'directory': canonical.parent.path,
+      });
+      return result;
+    }
     final session = await CollaborationSession.open(
       support: result.cacheIn(cache),
       exchange: canonical.parent,

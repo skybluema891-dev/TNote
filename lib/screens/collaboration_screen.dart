@@ -9,6 +9,7 @@ import 'package:loro_crdt/loro_crdt.dart' as loro;
 import 'package:path/path.dart' as p;
 
 import '../models/document.dart';
+import '../models/editor_position.dart';
 import '../services/app_storage.dart';
 import '../services/automatic_collaboration.dart';
 import '../services/collaboration_keys.dart';
@@ -45,7 +46,87 @@ class CollaborationScreen extends StatefulWidget {
   State<CollaborationScreen> createState() => CollaborationScreenState();
 }
 
-class CollaborationScreenState extends State<CollaborationScreen> {
+class CollaborationScreenState extends State<CollaborationScreen> with WidgetsBindingObserver {
+  EditorPosition? _restored;
+  String? _restoredTab;
+  Timer? _positionTimer;
+  String? _lastPosition;
+  bool _savingPosition=false;
+
+  Future<void> _rememberPosition() async {
+    final doc=_drive?.doc;
+    final editor=_editor.currentState;
+    if (doc==null || editor==null || _model?.id!=_tab || _savingPosition ||
+        editor.inputInProgress || _tab==null || _title==null) { return; }
+    _savingPosition=true;
+    try {
+      final value=jsonEncode({'room':doc.room,'title':_title,'tab':_tab,
+        'position':editor.position.toJson()});
+      if (value!=_lastPosition) {
+        await appPreferences().setString('drive.position.${doc.id}',value);
+        _lastPosition=value;
+      }
+    } catch (_) {
+      // A view preference is independent of the durable edit log.
+    } finally {
+      _savingPosition=false;
+    }
+  }
+
+  Future<void> _restorePosition(DriveDocument doc) async {
+    try {
+      final raw=await appPreferences().getString('drive.position.${doc.id}');
+      if(raw==null || !mounted)return;
+      final value=jsonDecode(raw);
+      if(value['room']!=doc.room)return;
+      final position=EditorPosition.fromJson(value['position']);
+      _title=value['title'] as String;
+      _tab=_restoredTab=value['tab'] as String;
+      _restored=position;
+    } catch (_) {
+      // Fall back to the document's active tab.
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state!=AppLifecycleState.resumed) unawaited(_rememberPosition());
+  }
+
+  Future<void> _reconnect() async {
+    if(_editor.currentState?.inputInProgress==true) {
+      throw StateError('変換を確定してから再接続してください。');
+    }
+    await _rememberPosition();
+    if (mounted) await _drive!.doc.reconnect();
+  }
+
+  void refreshDrive(DriveDocument doc, int received) {
+    final sync=_drive;
+    if(sync==null || sync.doc.id!=doc.id || sync.doc.room!=doc.room ||
+        sync.doc.scope!=doc.scope) { return; }
+    sync.refresh();
+    unawaited(_verifyReturn(doc,received));
+  }
+
+  Future<void> _verifyReturn(DriveDocument doc,int received) async {
+    final session=_session!;
+    if(session.paused || !safeToClose) return;
+    await session.sync();
+    if(!mounted || session.localFailure || !session.exchangeVerified ||
+        !doc.operations.every(session.appliedBlock)) { return; }
+    _recordReady(doc,received);
+  }
+
+  void _recordReady(DriveDocument doc,int received) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if(mounted && safeToClose && _editor.currentState!=null && _session?.paused==false) {
+        unawaited(doc.recordOpen(widget.support,received,DateTime.now().millisecondsSinceEpoch));
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   var _editor = GlobalKey<NoteEditorState>();
   final _vault = const CollaborationKeys();
   CollaborationSession? _session;
@@ -74,6 +155,7 @@ class CollaborationScreenState extends State<CollaborationScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadRooms();
   }
 
@@ -382,6 +464,11 @@ class CollaborationScreenState extends State<CollaborationScreen> {
             await appPreferences().getBool(pausePreference) ?? false;
         if (session.paused) session.status = '通信を一時停止中・端末内に保存済み';
         await session.sync();
+        final imported = saved?['driveDocument'];
+        if (imported is DriveDocument) {
+          imported.checkApplied(session);
+          await _restorePosition(imported);
+        }
         // File sync providers can deliver the auto-join association before
         // the first operation block. Retry the initial read automatically.
         if (saved?['autoCode'] != null) {
@@ -449,6 +536,9 @@ class CollaborationScreenState extends State<CollaborationScreen> {
       final document = saved?['driveDocument'];
       if (document is DriveDocument) {
         _drive = DriveSync(session, document)..start();
+        _positionTimer=Timer.periodic(const Duration(seconds:2),(_)=>unawaited(_rememberPosition()));
+        final received=saved?['driveReceived'];
+        if (received is int) _recordReady(document,received);
         setState(() {});
       }
     } finally {
@@ -472,6 +562,7 @@ class CollaborationScreenState extends State<CollaborationScreen> {
     if (_tab != null) {
       if (_model?.id != _tab) {
         _textEvents?.unsubscribe();
+        if(_restoredTab!=_tab) _restored=null;
         _editor = GlobalKey<NoteEditorState>();
         _model = NoteTab(
           id: _tab!,
@@ -809,6 +900,8 @@ class CollaborationScreenState extends State<CollaborationScreen> {
 
   @override
   void dispose() {
+    _positionTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _drive?.dispose();
     _titleScroll.dispose();
     _tabScroll.dispose();
@@ -970,6 +1063,7 @@ class CollaborationScreenState extends State<CollaborationScreen> {
                       : NoteEditor(
                           key: _editor,
                           tab: _model!,
+                          restoredPosition: _restored,
                           desktop:
                               Platform.isWindows ||
                               Platform.isMacOS ||
@@ -993,7 +1087,7 @@ class CollaborationScreenState extends State<CollaborationScreen> {
                         const SizedBox(width: 6),
                         Expanded(child: Text(text,maxLines: 2,style: const TextStyle(fontSize:12))),
                         if (!s.paused && _drive!.needsConnection)
-                          TextButton(onPressed:()=>_run(_drive!.doc.reconnect),
+                          TextButton(onPressed:()=>_run(_reconnect),
                             child:const Text('再接続'))
                         else if (!s.paused) IconButton(tooltip:'MA Driveを開く',visualDensity:VisualDensity.compact,
                           onPressed:()=>_run(DriveDocument.choose),icon:const Icon(Icons.open_in_new,size:18)),

@@ -406,7 +406,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   Future<void> _openPath(String path) async {
     final drive = Platform.isIOS && path.startsWith(DriveDocument.prefix);
-    if (drive && path == _openedCollaborationPath) return;
+    final received=DateTime.now().millisecondsSinceEpoch;
+    if (drive && path == _openedCollaborationPath) {
+      try {
+        final doc=await DriveDocument.resolve(path);
+        if(mounted && path==_openedCollaborationPath) {
+          _collaboration.currentState?.refreshDrive(doc,received);
+        }
+      } catch (_) {
+        if (mounted) await _message('文書の再接続を確認できません。端末内の編集は保持しています。');
+      }
+      return;
+    }
     if (_collaboration.currentState != null || _openedCollaborationPath != null) {
       await _message('現在の共同メモを閉じてから開いてください。');
       return;
@@ -425,6 +436,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         if (!mounted || _openedCollaborationPath != null) return;
         _showCollaboration(openedPath: path, link: {
           ...room.link, 'autoSourcePath': doc.source.path, 'driveDocument': doc,
+          'driveReceived':received,
         });
         await appPreferences().setString('drive.current', path);
       } catch (error) {

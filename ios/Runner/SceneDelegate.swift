@@ -80,6 +80,18 @@ class SceneDelegate: FlutterSceneDelegate {
                                      options:[.atomic,.completeFileProtection])
         } catch { result(false); return }
         UIApplication.shared.open(URL(string:"ma-drive-tnote://request/"+ticket)!,options:[:]) { result($0) }
+      case "driveExpiry":
+        guard let args = call.arguments as? [String:Any], let id = args["id"] as? String,
+              id.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+              let scope = args["scope"] as? String else { result(nil); return }
+        do {
+          guard let data = try NoteBridge.read(id),
+                let cfg = try? JSONDecoder().decode(NoteBridge.Session.self, from: data),
+                cfg.scope == scope, try NoteBridge.read("key-" + id) != nil else {
+            result(nil); return
+          }
+          result(NSNumber(value: cfg.until))
+        } catch { result(FlutterError(code:"locked",message:nil,details:nil)) }
       case "drivePost":
         guard let args=call.arguments as? [String:Any],let id=args["id"] as? String,
               id.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil,
