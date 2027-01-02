@@ -1,5 +1,7 @@
 # TNote と MA Drive の6実機受入　2027年1月2日
 
+> この記録は新規作成した専用文書の旧版試験に限る。Windows 1から取り込んだ文書の問題を確認したため、[今回の受入判定](imported-notes-20270102.md)は別に行う。
+
 ## 構成と根拠
 
 保存先は Windows 1 の既存 Host。Windows 担当の記録は [MA Drive #3](https://github.com/skybluema891-dev/MA-Drive/pull/3)、Apple と総合受入は [TNote #9](https://github.com/skybluema891-dev/TNote/pull/9)。[前回の記録](ios-drive-20270102.md) からの差分を記載する。文書名は MA6-0102-1097.tnote。Windows 側の記録と Mac での直接確認を区別する。

@@ -14,6 +14,110 @@ import 'package:tnote/services/recovery_store.dart';
 import 'package:tnote/widgets/note_editor.dart';
 
 void main() {
+  testWidgets('iOSの日本語の文字境界をダブルタップすると実際にコピーできる', (tester) async {
+    final clipboard = _mockClipboard(tester);
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: const [FlutterQuillLocalizations.delegate],
+      home: Scaffold(
+        body: NoteEditor(
+          tab: NoteTab(id: 'tap', name: '確認', createdAt: '', updatedAt: '',
+            text: 'あか\n\n\nたな長文1'),
+          focusOnOpen: false, fontSize: 16, readOnly: false, onChanged: (_, _) {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final view = find.byType(QuillEditor);
+    final editor = tester.widget<QuillEditor>(view);
+    final point = tester.getTopLeft(view) + const Offset(33, 32);
+    await tester.tapAt(point);
+    await tester.pumpAndSettle();
+    await tester.pump(kDoubleTapTimeout);
+    expect(editor.controller.selection.isCollapsed, isTrue);
+    await tester.tapAt(point);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(point);
+    await tester.pumpAndSettle();
+    final selection = editor.controller.selection;
+    expect(selection.isCollapsed, isFalse);
+    final text = selection.textInside(editor.controller.document.toPlainText());
+    expect(text.trim(), isNotEmpty);
+    final state = editor.config.editorKey!.currentState! as QuillRawEditorState;
+    state.copySelection(SelectionChangedCause.toolbar);
+    await tester.pumpAndSettle();
+    expect(clipboard(), text);
+    expect(editor.scrollController.offset, 0);
+    expect(tester.takeException(), isNull);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+
+  testWidgets('iOSの長押しと範囲選択はコピーでき、指を離すとスクロールできる', (tester) async {
+    final clipboard = _mockClipboard(tester);
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: const [FlutterQuillLocalizations.delegate],
+      home: Scaffold(
+        body: NoteEditor(
+          tab: NoteTab(
+            id: 'touch', name: '確認', createdAt: '', updatedAt: '',
+            text: List.filled(70, '長文の日本語を選択する').join('\n'),
+          ),
+          focusOnOpen: false,
+          fontSize: 16,
+          readOnly: false,
+          onChanged: (_, _) {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final view = find.byType(QuillEditor);
+    final editor = tester.widget<QuillEditor>(view);
+    final start = tester.getTopLeft(view) + const Offset(33, 32);
+    final gesture = await tester.startGesture(start);
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(editor.controller.selection.isCollapsed, isFalse);
+    final word = editor.controller.selection;
+    await gesture.moveTo(start + const Offset(93, 0));
+    await tester.pump();
+    final range = editor.controller.selection;
+    expect(range.start, word.start);
+    expect(range.end, greaterThan(word.end));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    final selected = range.textInside(editor.controller.document.toPlainText());
+    expect(selected.trim(), isNotEmpty);
+    final state = editor.config.editorKey!.currentState! as QuillRawEditorState;
+    state.copySelection(SelectionChangedCause.toolbar);
+    await tester.pumpAndSettle();
+    expect(clipboard(), selected);
+    expect(editor.scrollController.offset, 0);
+    await tester.dragFrom(start + const Offset(45, 222), const Offset(0,-135));
+    await tester.pumpAndSettle();
+    expect(editor.scrollController.offset, greaterThan(0));
+    expect(tester.takeException(), isNull);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+
+  testWidgets('共有文書を読むときはタップするまでキーボードを開かない', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: const [FlutterQuillLocalizations.delegate],
+      home: Scaffold(
+        body: NoteEditor(
+          tab: NoteTab(id: 'read', name: '確認', createdAt: '', updatedAt: '', text: '日本語\n\n本文'),
+          focusOnOpen: false,
+          fontSize: 16,
+          readOnly: false,
+          onChanged: (_, _) {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final view = find.byType(QuillEditor);
+    final editor = tester.widget<QuillEditor>(view);
+    expect(editor.focusNode.hasFocus, isFalse);
+    await tester.tapAt(tester.getTopLeft(view) + const Offset(32, 21));
+    await tester.pumpAndSettle();
+    expect(editor.focusNode.hasFocus, isTrue);
+    expect(editor.controller.document.toPlainText(), '日本語\n\n本文\n');
+  });
+
   testWidgets('長文でコピー・背景更新・端のドラッグ選択を行う', (tester) async {
     final directory = Directory.systemTemp.createTempSync('tnote-editor-test-');
     final state = DocumentController(

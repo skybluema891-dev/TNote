@@ -88,6 +88,8 @@ class CollaborationSession {
       _closed || localFailure || _unsaved != null ||
       _db.select('SELECT 1 FROM blocks WHERE published=0 LIMIT 1').isNotEmpty;
   bool exchangeVerified = false;
+  bool appliedBlock(String name) =>
+      _name.hasMatch(name) && _known.contains(name.substring(0, 64));
   bool paused = false;
 
   static Future<void> _publish(String staged, String finalPath) =>

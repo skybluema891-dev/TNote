@@ -14,7 +14,58 @@ typedef DrivePost = Future<Map<String, dynamic>> Function(Map<String, dynamic>);
 /// A URL is only a selector. No arbitrary file, endpoint or credential is
 /// accepted from it. Resolve the App Group again after every app update.
 class DriveDocument {
-  const DriveDocument(this.id, this.scope, this.room, this.source);
+  const DriveDocument(
+    this.id,
+    this.scope,
+    this.room,
+    this.source, {
+    this.operations = const {},
+    this.timing = const {},
+  });
+  final Set<String> operations;
+  final Map<String, int> timing;
+
+  void checkApplied(CollaborationSession session) {
+    if (room != session.room ||
+        !operations.every(session.appliedBlock) ||
+        (!session.paused && !session.exchangeVerified)) {
+      throw const FormatException('操作履歴を検証できません。端末の編集を保持しています。');
+    }
+  }
+
+  Future<int?> expiry() =>
+      channel.invokeMethod<int>('driveExpiry', {'id': id, 'scope': scope});
+
+  // Local diagnostics only. Never record the path, name, URL, scope or body.
+  Future<void> recordOpen(Directory support, int received, int ready) async {
+    final tap = timing['tap'];
+    if (tap == null ||
+        tap > received ||
+        received - tap > 300000 ||
+        ready < received) {
+      return;
+    }
+    try {
+      final file = File(p.join(support.path, 'drive-open.json'));
+      final rows = <dynamic>[];
+      if (await file.exists() && await file.length() < 65536) {
+        rows.addAll(jsonDecode(await file.readAsString()) as List);
+      }
+      if (rows.isNotEmpty && rows.last['tap'] == tap) return;
+      rows.add({
+        ...timing,
+        'received': received,
+        'ready': ready,
+        'totalMs': ready - tap,
+      });
+      await file.writeAsString(
+        jsonEncode(rows.skip(rows.length > 20 ? rows.length - 20 : 0).toList()),
+      );
+    } catch (_) {
+      // Diagnostics must never hold up an edit or change the outbox.
+    }
+  }
+
   final String id, scope, room;
   final File source;
   static const channel = MethodChannel('com.tnote.app/documents');
@@ -79,7 +130,65 @@ class DriveDocument {
         sidecar['format'] != 'TNote automatic collaboration v2') {
       throw error;
     }
-    return DriveDocument(id, scope, room, file);
+    final names = info['operations'];
+    final timing = info['timing'];
+    final operations = <String>{};
+    if (names != null) {
+      if (names is! List || names.isEmpty) throw error;
+      final directory = p.join(folder, 'TNote-$room');
+      if (await FileSystemEntity.type(directory, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        throw error;
+      }
+      for (final entry in names) {
+        if (entry is! String ||
+            !DriveSync._op.hasMatch(entry) ||
+            !operations.add(entry)) {
+          throw error;
+        }
+      }
+      final files = await Directory(directory)
+          .list(followLinks: false)
+          .where((entity) => entity is File)
+          .map((entity) => p.basename(entity.path))
+          .toSet();
+      if (!files.containsAll(operations)) throw error;
+    }
+    return DriveDocument(
+      id,
+      scope,
+      room,
+      file,
+      operations: operations,
+      timing: {
+        if (timing is Map)
+          for (final name in const [
+            'tap',
+            'open',
+            'local',
+            'verified',
+            'prepared',
+            'grant',
+            'originalMs',
+            'parallelLinkMs',
+            'pairMs',
+            'scoped',
+            'inventoryMs',
+            'sidecarMs',
+            'discoveredMs',
+            'coreMs',
+            'hostUs',
+            'bytes',
+            'blocks',
+            'indexMs',
+            'fetchMs',
+            'verifyMs',
+            'retry',
+            'handoff',
+          ])
+            if (timing[name] is int) name: timing[name] as int,
+      },
+    );
   }
 
   Future<Map<String, dynamic>> post(Map<String, dynamic> body) async {
@@ -104,6 +213,13 @@ class DriveSync with WidgetsBindingObserver {
   static final _op = RegExp(r'^[0-9a-f]{64}\.op$');
   static const chunk = 4194304;
   int _cursor = 0;
+  int? _confirmedRevision;
+
+  /// Switching away stops this document's foreground transport. Only allow
+  /// it after the Host has acknowledged this exact revision.
+  bool get canSwitchDocument =>
+      !_stopped && !session.paused && !session.publicationPending &&
+      _confirmedRevision == session.localRevision;
   Timer? _next;
   bool _busy = false, _stopped = false, _foreground = true;
   bool get _active =>
@@ -118,7 +234,7 @@ class DriveSync with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
     _next?.cancel();
-    if (_foreground) unawaited(_tick());
+    if (_foreground) refresh();
   }
 
   void dispose() {
@@ -129,6 +245,45 @@ class DriveSync with WidgetsBindingObserver {
   }
 
   bool needsConnection = false;
+  bool _blocked = false, _requested = false;
+  int? _until;
+  DateTime? _nextCheck;
+  static bool renewalDue(int until, DateTime now) =>
+      until <= now.add(const Duration(minutes: 10)).millisecondsSinceEpoch;
+
+  void refresh() {
+    if (_stopped) return;
+    _next?.cancel();
+    _nextCheck = null;
+    _blocked = false;
+    if (_busy) {
+      _requested = true;
+    } else {
+      unawaited(_tick());
+    }
+  }
+
+  // Stop before a request can reach a slightly faster Host after expiry.
+  // Read the grant again at that boundary in case MA Drive has renewed it.
+  static bool stopForExpiry(int until, DateTime now) =>
+      until <= now.millisecondsSinceEpoch + 3000;
+
+  Future<void> _checkGrant() async {
+    if (!Platform.isIOS) return;
+    final now = DateTime.now();
+    if (_nextCheck?.isAfter(now) == true && _until != null &&
+        !stopForExpiry(_until!, now)) {
+      return;
+    }
+    final end = await doc.expiry();
+    if (end == null) throw PlatformException(code: 'unregistered');
+    if (stopForExpiry(end, DateTime.now())) {
+      throw PlatformException(code: 'renew');
+    }
+    _until = end;
+    _nextCheck = now.add(const Duration(seconds: 30));
+  }
+
   void pauseChanged() {
     if (_stopped) return;
     status.value = session.paused
@@ -141,7 +296,7 @@ class DriveSync with WidgetsBindingObserver {
   }
 
   static String failureMessage(String code) => switch (code) {
-    'renew' => '文書の有効期限が切れました。再接続で権限を更新',
+    'renew' => '文書の有効期限のため同期を停止。再接続で更新',
     'denied' => 'アクセス拒否。MA Driveで登録・権限を確認',
     'unregistered' => '文書の許可がありません。MA Driveで登録を確認',
     'locked' => '端末のロック解除後に再接続',
@@ -165,10 +320,14 @@ class DriveSync with WidgetsBindingObserver {
     _busy = true;
     var delay = 450;
     try {
-      if (_active) await exchange();
+      if (_active && !_blocked) {
+        await _checkGrant();
+        await exchange();
+      }
     } on PlatformException catch (e) {
       delay = 2300;
       needsConnection = true;
+      _blocked = const {'unregistered', 'denied', 'renew'}.contains(e.code);
       _report('端末に保存済み・${failureMessage(e.code)}');
     } catch (_) {
       delay = 2300;
@@ -176,12 +335,22 @@ class DriveSync with WidgetsBindingObserver {
     } finally {
       _busy = false;
       if (!_stopped && _foreground) {
-        _next = Timer(Duration(milliseconds: delay), _tick);
+        if (_requested) {
+          _requested = false;
+          refresh();
+        } else if (!_blocked) {
+          _next = Timer(Duration(milliseconds: delay), _tick);
+        }
       }
     }
   }
 
-  Future<Map<String, dynamic>> _call(Map<String, dynamic> data) {
+  Future<Map<String, dynamic>> _call(Map<String, dynamic> data) async {
+    // A multi-part exchange can span the entire remaining grant.
+    if (Platform.isIOS && _until != null &&
+        stopForExpiry(_until!, DateTime.now())) {
+      await _checkGrant();
+    }
     if (!_active || session.room != doc.room) throw StateError('同期を停止中');
     return post({'scope': doc.scope, 'room': doc.room, ...data});
   }
@@ -300,7 +469,13 @@ class DriveSync with WidgetsBindingObserver {
     } else if (!session.exchangeVerified) {
       _report(session.status);
     } else {
-      _report('MA Drive・同期済み');
+      _confirmedRevision = revision;
+      if (_until != null && renewalDue(_until!, DateTime.now())) {
+        needsConnection = true;
+        _report('同期済み・権限の期限が近づいています。再接続で更新');
+      } else {
+        _report('MA Drive・同期済み');
+      }
     }
   }
 }

@@ -13,6 +13,72 @@ import 'package:tnote/services/drive_document.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('期限の10分前に再接続を案内し、拒否と通信断を区別', () {
+    final now = DateTime.utc(2027, 1, 2);
+    final expiry = now.add(const Duration(minutes: 10)).millisecondsSinceEpoch;
+    expect(DriveSync.renewalDue(expiry + 1, now), isFalse);
+    expect(DriveSync.renewalDue(expiry, now), isTrue);
+    expect(
+      DriveSync.renewalDue(expiry, now.add(const Duration(hours: 1))),
+      isTrue,
+    );
+    expect(DriveSync.stopForExpiry(expiry, now), isFalse);
+    final boundary = now.add(const Duration(minutes: 9, seconds: 57));
+    expect(DriveSync.stopForExpiry(expiry + 1, boundary), isFalse);
+    expect(DriveSync.stopForExpiry(expiry, boundary), isTrue);
+    expect(DriveSync.stopForExpiry(expiry, now.add(const Duration(hours: 1))), isTrue);
+    expect(DriveSync.failureMessage('renew'), contains('期限'));
+    expect(DriveSync.failureMessage('denied'), contains('登録'));
+    expect(DriveSync.failureMessage('offline'), contains('自動再試行'));
+  });
+
+  test('引き渡しに必要な操作の欠落・重複・不正な名前を拒否', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final id = 'a' * 64, room = 'b' * 64, name = '${'c' * 64}.op';
+    final dir = Directory(p.join(root.path, id));
+    final blocks = await Directory(p.join(dir.path, 'TNote-$room'))
+        .create(recursive: true);
+    final file = await File(p.join(dir.path, 'メモ 1.tnote')).create();
+    await AutomaticCollaboration.association(file).writeAsString(
+      jsonEncode({'format': 'TNote automatic collaboration v2', 'room': room}),
+    );
+    Future<DriveDocument> resolve(List<String> names) async {
+      await File(p.join(dir.path, 'document.json')).writeAsString(
+        jsonEncode({
+          'scope': '${'d' * 32}.${'e' * 32}',
+          'name': p.basename(file.path),
+          'room': room,
+          'operations': names,
+          'timing': {'tap': 1000, 'name': 'private', 'open': 2, 'scoped': 1, 'pairMs': 25, 'parallelLinkMs': 10},
+        }),
+      );
+      return DriveDocument.resolve(DriveDocument.prefix + id, root: root);
+    }
+
+    await expectLater(resolve([name]), throwsFormatException);
+    await File(p.join(blocks.path, name)).create();
+    await expectLater(resolve([name, name]), throwsFormatException);
+    await expectLater(resolve(['../$name']), throwsFormatException);
+    final doc = await resolve([name]);
+    expect(doc.operations, {name});
+    await doc.recordOpen(root, 1250, 1333);
+    await doc.recordOpen(root, 1800, 1888);
+    final records = jsonDecode(
+      await File(p.join(root.path, 'drive-open.json')).readAsString(),
+    ) as List;
+    expect(records.single, {
+      'tap': 1000,
+      'open': 2,
+      'scoped': 1,
+      'pairMs': 25,
+      'parallelLinkMs': 10,
+      'received': 1250,
+      'ready': 1333,
+      'totalMs': 333,
+    });
+  });
+
   test('引き渡しURLから任意のパスを開かない', () async {
     for (final url in [
       'tnote://drive/../bad',
@@ -130,6 +196,8 @@ void main() {
       );
       sessions[i] = session;
       await session.sync();
+      drive.checkApplied(session);
+      expect(session.replica.titles.isEmpty, isFalse);
       links[i] = DriveSync(
         session,
         drive,
@@ -186,6 +254,7 @@ void main() {
     final paused = links[5]!;
     sessions[5]!.paused = true;
     paused.pauseChanged();
+    expect(paused.canSwitchDocument, isFalse);
     paused.markPending();
     await paused.exchange();
     expect(paused.status.value, contains('一時停止中'));
@@ -207,6 +276,7 @@ void main() {
       });
     }
     await expectLater(links[5]!.exchange(), throwsA(isA<SocketException>()));
+    expect(links[5]!.canSwitchDocument, isFalse);
     await sessions[5]!.shutdown();
     await open(5);
     expect(sessions[5]!.replica.body(tab).toString(), contains('端末5'));
@@ -240,7 +310,9 @@ void main() {
     editBeforeAck = true;
     await links[3]!.exchange();
     expect(links[3]!.status.value, contains('同期待ち'));
+    expect(links[3]!.canSwitchDocument, isFalse);
     await links[3]!.exchange();
+    expect(links[3]!.canSwitchDocument, isTrue);
     expect(links[3]!.status.value, contains('同期済み'));
     await Future.wait(links.values.map((e) => e.exchange()));
     for (final s in sessions.values) {

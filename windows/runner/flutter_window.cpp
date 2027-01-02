@@ -68,6 +68,26 @@ bool FlutterWindow::OnCreate() {
           flutter_controller_->engine()->messenger(), "tnote/windows_installation",
           &flutter::StandardMethodCodec::GetInstance());
   install_channel_->SetMethodCallHandler([](const auto& call, auto result) {
+    if (call.method_name() == "processAgeMs") {
+      FILETIME created{}, exited{}, kernel{}, user{}, now{};
+      if (!::GetProcessTimes(::GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+        result->Success();
+        return;
+      }
+      ::GetSystemTimePreciseAsFileTime(&now);
+      ULARGE_INTEGER start{}, end{};
+      start.LowPart = created.dwLowDateTime;
+      start.HighPart = created.dwHighDateTime;
+      end.LowPart = now.dwLowDateTime;
+      end.HighPart = now.dwHighDateTime;
+      if (end.QuadPart < start.QuadPart) {
+        result->Success();
+        return;
+      }
+      const auto age = (end.QuadPart - start.QuadPart) / 10000;
+      result->Success(flutter::EncodableValue(static_cast<int64_t>(age)));
+      return;
+    }
     if (call.method_name() == "openMigrationEnrollment") {
       auto key = OpenEnrollment(call.arguments());
       if (key) {
