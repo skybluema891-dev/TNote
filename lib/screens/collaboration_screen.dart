@@ -128,6 +128,30 @@ class CollaborationScreenState extends State<CollaborationScreen> with WidgetsBi
     _recordReady(doc,received);
   }
 
+  // One duration for the first editable Windows frame. No name, path,
+  // document identifier or editor contents go into the measurement.
+  static bool _measuredLaunch = false;
+
+  void _recordWindowsLaunch(CollaborationSession session) {
+    if (_measuredLaunch) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (_measuredLaunch || !mounted || !identical(_session, session) ||
+          !safeToClose || _editor.currentState == null || session.paused) {
+        return;
+      }
+      _measuredLaunch = true;
+      try {
+        const channel = MethodChannel('tnote/windows_installation');
+        final ms = await channel.invokeMethod<int>('processAgeMs');
+        if (ms == null || ms < 0 || ms > 60000) return;
+        await appPreferences().setInt('windows.editorFirstFrameMs', ms);
+      } catch (_) {
+        // Diagnostics must never delay or prevent editing.
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   void _recordReady(DriveDocument doc,int received) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if(mounted && safeToClose && _editor.currentState!=null && _session?.paused==false) {
@@ -543,6 +567,9 @@ class CollaborationScreenState extends State<CollaborationScreen> with WidgetsBi
       widget.onOpened?.call(name);
       _refresh();
       session.start();
+      if (Platform.isWindows && automaticSource != null) {
+        _recordWindowsLaunch(session);
+      }
       final document = saved?['driveDocument'];
       if (document is DriveDocument) {
         _drive = DriveSync(session, document)..start();
